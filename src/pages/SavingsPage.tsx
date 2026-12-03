@@ -14,7 +14,9 @@ import {
   PartyPopper,
   LogOut,
   ShieldCheck,
+  CreditCard,
 } from 'lucide-react';
+import type { PageKey } from '@/components/Navbar';
 import { useBank } from '@/context/BankContext';
 import LogoutModal from '@/components/LogoutModal';
 import Modal from '@/components/Modal';
@@ -285,7 +287,7 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
   );
 }
 
-export default function SavingsPage() {
+export default function SavingsPage({ onNavigate }: { onNavigate?: (p: PageKey) => void }) {
   const { account, balanceVisible, setBalanceVisible, showToast, logout } = useBank();
   const [tab, setTab] = useState<ProductKey>('savers');
   const [modalOpen, setModalOpen] = useState(false);
@@ -701,17 +703,23 @@ export default function SavingsPage() {
 
       {/* quick actions hint */}
       {account && (
-        <div className="mt-10 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="mt-10 grid grid-cols-2 sm:grid-cols-5 gap-3">
           {[
-            { icon: Send, label: 'Transfer' },
-            { icon: QrCode, label: 'QRIS' },
-            { icon: Receipt, label: 'Tagihan' },
-            { icon: Wallet, label: 'Top Up' },
+            { icon: Send, label: 'Transfer', target: 'layanan' as PageKey },
+            { icon: QrCode, label: 'QRIS', target: 'layanan' as PageKey },
+            { icon: Receipt, label: 'Tagihan', target: 'layanan' as PageKey },
+            { icon: Wallet, label: 'Top Up', target: 'layanan' as PageKey },
+            { icon: CreditCard, label: 'Pengajuan Kredit', target: 'kredit' as PageKey },
           ].map((q) => (
-            <div key={q.label} className="card-bento p-4 flex flex-col items-center gap-2 text-inkSoft hover:text-primary-600 hover:-translate-y-1 transition-all duration-300 cursor-default">
+            <button
+              key={q.label}
+              type="button"
+              onClick={() => onNavigate?.(q.target)}
+              className="card-bento p-4 flex flex-col items-center gap-2 text-inkSoft hover:text-primary-600 hover:-translate-y-1 transition-all duration-300"
+            >
               <q.icon className="w-5 h-5" />
               <span className="text-xs font-bold">{q.label}</span>
-            </div>
+            </button>
           ))}
         </div>
       )}

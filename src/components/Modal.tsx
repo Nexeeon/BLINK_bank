@@ -19,7 +19,7 @@ export default function Modal({ open, onClose, title, children, maxWidth = 'max-
       <div
         className={`relative ${maxWidth} w-full bg-white rounded-t-bento-lg sm:rounded-bento-lg shadow-lift max-h-[92vh] overflow-y-auto animate-pop-in`}
       >
-        <div className="sticky top-0 bg-white/90 backdrop-blur border-b border-primary-100 px-6 py-4 flex items-center justify-between rounded-t-bento-lg">
+        <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-primary-100 px-6 py-4 flex items-center justify-between rounded-t-bento-lg">
           <h3 className="font-extrabold text-ink">{title}</h3>
           <button
             onClick={onClose}

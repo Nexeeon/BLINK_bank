@@ -125,7 +125,7 @@ export default function SavingsSimulation({ onDeposit }: { onDeposit: (amount: n
                       tx.amount >= 0 ? 'bg-emerald-100 text-emerald-600' : 'bg-pinky-100 text-pinky-600'
                     }`}
                   >
-                    {tx.type === 'deposit' ? (
+                    {tx.type === 'deposit' || tx.type === 'credit_disbursement' ? (
                       <Wallet className="w-4 h-4" />
                     ) : (
                       <Smartphone className="w-4 h-4" />

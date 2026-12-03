@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { LogIn, UserPlus, PiggyBank, ShieldCheck, CheckCircle2, Lock, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import {
+  LogIn,
+  UserPlus,
+  PiggyBank,
+  ShieldCheck,
+  CheckCircle2,
+  Lock,
+  User,
+  Eye,
+  EyeOff,
+  AlertCircle,
+} from 'lucide-react';
 import Binky from '@/components/Binky';
 import { useBank } from '@/context/BankContext';
 
@@ -9,7 +20,8 @@ interface SessionEndedScreenProps {
 }
 
 export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEndedScreenProps) {
-  const { account, showToast } = useBank();
+  const { account, loginAdmin, showToast } = useBank();
+  const [usernameInput, setUsernameInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,19 +30,45 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
     e.preventDefault();
     setError(null);
 
-    const validPin = account?.pin || '123456';
-
     if (!pinInput) {
-      setError('Masukkan sandi / PIN akunmu terlebih dahulu.');
+      setError('Masukkan sandi / PIN terlebih dahulu.');
       return;
     }
 
+    // Check Admin login first if username is provided
+    if (usernameInput.trim()) {
+      const admin = loginAdmin(usernameInput, pinInput);
+      if (admin) {
+        showToast(`Login berhasil! Selamat datang, ${admin.displayName}.`);
+        return;
+      }
+      // If username didn't match admin and doesn't match existing customer
+      if (account) {
+        const u = usernameInput.trim().toLowerCase();
+        const matchesCustomer =
+          u === account.name.trim().toLowerCase() || u === account.number;
+        if (!matchesCustomer) {
+          setError('Username / ID atau sandi tidak sesuai.');
+          return;
+        }
+      } else {
+        setError('Username / ID atau sandi tidak sesuai.');
+        return;
+      }
+    }
+
+    if (!account) {
+      setError('Masukkan Username / ID yang valid untuk masuk.');
+      return;
+    }
+
+    const validPin = account.pin || '123456';
     if (pinInput !== validPin) {
       setError('Sandi / PIN salah. Masukkan sandi/PIN yang sesuai dengan akunmu!');
       return;
     }
 
-    showToast(`Selamat datang kembali, ${account?.name.split(' ')[0]}!`);
+    showToast(`Selamat datang kembali, ${account.name.split(' ')[0]}!`);
     onResume();
   };
 
@@ -71,62 +109,70 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
             </span>
           </div>
 
-          {/* Form Login Kembali dengan PIN */}
-          {account && (
-            <form onSubmit={handleLogin} className="mt-6 text-left space-y-3">
-              <div>
-                <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
-                  <Lock className="w-3.5 h-3.5 text-primary-600" />
-                  Masukkan Sandi / PIN Keamanan
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    type={showPin ? 'text' : 'password'}
-                    required
-                    className="input-field !pr-11 font-mono tracking-wider font-bold text-center"
-                    placeholder="Sandi / PIN Akun"
-                    value={pinInput}
-                    onChange={(e) => {
-                      setPinInput(e.target.value);
-                      setError(null);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPin(!showPin)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-inkSoft hover:text-primary-600 transition-colors p-1"
-                    aria-label={showPin ? 'Sembunyikan' : 'Tampilkan'}
-                  >
-                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+          {/* Form Login Kembali (Nasabah / Admin) */}
+          <form onSubmit={handleLogin} className="mt-6 text-left space-y-3">
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
+                <User className="w-3.5 h-3.5 text-primary-600" />
+                Username / ID {account ? '(Opsional untuk Nasabah)' : ''}
+              </label>
+              <input
+                type="text"
+                className="input-field mt-1.5"
+                placeholder={account ? account.name : 'Masukkan Username / ID'}
+                value={usernameInput}
+                onChange={(e) => {
+                  setUsernameInput(e.target.value);
+                  setError(null);
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5 text-primary-600" />
+                Masukkan Sandi / PIN Keamanan
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  required
+                  className="input-field !pr-11 font-mono tracking-wider font-bold text-center"
+                  placeholder="Sandi / PIN Akun"
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    setError(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin(!showPin)}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-inkSoft hover:text-primary-600 transition-colors p-1"
+                  aria-label={showPin ? 'Sembunyikan' : 'Tampilkan'}
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {account && (
                 <p className="text-[10px] text-inkSoft/80 mt-1 text-center">
                   PIN awal: <strong>123456</strong> (atau PIN baru yang kamu ubah di Profil Saya)
                 </p>
-              </div>
-
-              {error && (
-                <div className="rounded-xl bg-pinky-50 border border-pinky-200 p-2.5 text-xs text-pinky-700 flex items-center gap-2 animate-pop-in">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-pinky-600" />
-                  <span>{error}</span>
-                </div>
               )}
-
-              <button type="submit" className="btn-primary w-full !py-3">
-                <LogIn className="w-4 h-4" />
-                Masuk Kembali
-              </button>
-            </form>
-          )}
-
-          {!account && (
-            <div className="mt-6">
-              <button onClick={onResume} className="btn-primary w-full">
-                <LogIn className="w-4 h-4" />
-                Masuk Kembali
-              </button>
             </div>
-          )}
+
+            {error && (
+              <div className="rounded-xl bg-pinky-50 border border-pinky-200 p-2.5 text-xs text-pinky-700 flex items-center gap-2 animate-pop-in">
+                <AlertCircle className="w-4 h-4 shrink-0 text-pinky-600" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <button type="submit" className="btn-primary w-full !py-3">
+              <LogIn className="w-4 h-4" />
+              Masuk Kembali
+            </button>
+          </form>
 
           <div className="mt-3">
             <button onClick={onNewAccount} className="btn-outline w-full !py-2.5 !text-sm">

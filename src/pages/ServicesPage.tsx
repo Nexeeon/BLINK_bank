@@ -927,6 +927,7 @@ export default function ServicesPage() {
                     {tx.type === 'bill' && <Receipt className="w-4 h-4" />}
                     {tx.type === 'topup' && <Wallet className="w-4 h-4" />}
                     {tx.type === 'deposit' && <Wallet className="w-4 h-4" />}
+                    {tx.type === 'credit_disbursement' && <Landmark className="w-4 h-4" />}
                   </span>
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-ink truncate">{tx.title}</p>

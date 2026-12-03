@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Navbar, { type PageKey } from '@/components/Navbar';
+import LoginModal from '@/components/LoginModal';
 import LogoutModal from '@/components/LogoutModal';
 import SessionEndedScreen from '@/components/SessionEndedScreen';
 import { BankProvider, useBank } from '@/context/BankContext';
@@ -9,13 +10,20 @@ import SavingsPage from '@/pages/SavingsPage';
 import ServicesPage from '@/pages/ServicesPage';
 import CreditPage from '@/pages/CreditPage';
 import ProfilePage from '@/pages/ProfilePage';
+import AdminPage from '@/pages/AdminPage';
 
 function Shell() {
   const [page, setPage] = useState<PageKey>('beranda');
+  const [loginOpen, setLoginOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
-  const { account, sessionEnded, resumeSession, resetForNewAccount, logout } = useBank();
+  const { account, adminUser, sessionEnded, resumeSession, resetForNewAccount, logout } = useBank();
 
   const navigate = (p: PageKey) => setPage(p);
+
+  // Exclusive isolated Admin workspace when logged in as analis1 / analis2
+  if (adminUser && adminUser.role === 'admin') {
+    return <AdminPage />;
+  }
 
   if (sessionEnded) {
     return (
@@ -34,11 +42,16 @@ function Shell() {
 
   return (
     <div className="min-h-screen bg-cream">
-      <Navbar page={page} onNavigate={navigate} onRequestLogout={() => setLogoutOpen(true)} />
+      <Navbar
+        page={page}
+        onNavigate={navigate}
+        onRequestLogin={() => setLoginOpen(true)}
+        onRequestLogout={() => setLogoutOpen(true)}
+      />
       <main>
         {page === 'beranda' && <HomePage onNavigate={navigate} />}
         {page === 'tentang' && <AboutPage onNavigate={navigate} />}
-        {page === 'simpanan' && <SavingsPage />}
+        {page === 'simpanan' && <SavingsPage onNavigate={navigate} />}
         {page === 'layanan' && <ServicesPage />}
         {page === 'kredit' && <CreditPage />}
         {page === 'profil' && <ProfilePage onNavigate={navigate} />}
@@ -49,6 +62,14 @@ function Shell() {
           <p>Nabung & Transaksi dalam Sekejap, Jadi Lebih Seru!</p>
         </div>
       </footer>
+      <LoginModal
+        open={loginOpen}
+        onClose={() => setLoginOpen(false)}
+        onOpenSavings={() => {
+          setPage('simpanan');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
       {account && (
         <LogoutModal
           open={logoutOpen}

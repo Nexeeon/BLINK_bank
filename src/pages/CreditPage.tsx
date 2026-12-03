@@ -1,53 +1,400 @@
-import { useState } from 'react';
-import { CreditCard, Store, CheckCircle2, FileCheck2, ArrowRight } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  CreditCard,
+  Store,
+  CheckCircle2,
+  FileCheck2,
+  ArrowRight,
+  Info,
+  Percent,
+  ClipboardList,
+  Clock3,
+  XCircle,
+  RefreshCw,
+  Database,
+} from 'lucide-react';
 import Modal from '@/components/Modal';
 import Binky from '@/components/Binky';
 import { useBank } from '@/context/BankContext';
 import { formatRupiah, parseRupiah } from '@/lib/format';
 
+type CreditKind = 'konsumtif' | 'umkm';
+
+interface CreditDetailConfig {
+  kind: CreditKind;
+  name: string;
+  badgeLabel: string;
+  icon: typeof CreditCard;
+  accent: string;
+  badgeClass: string;
+  plafon: string;
+  tenor: string;
+  description: string;
+  rates: { tenor: string; rate: string }[];
+  adminFee: string;
+  provisionFee: string;
+  flatNote: string;
+  requirements: string[];
+}
+
+const CREDIT_DETAILS: Record<CreditKind, CreditDetailConfig> = {
+  konsumtif: {
+    kind: 'konsumtif',
+    name: 'Kredit Konsumtif',
+    badgeLabel: 'Personal',
+    icon: CreditCard,
+    accent: 'from-primary-500 to-primary-400',
+    badgeClass: 'bg-primary-100 text-primary-700',
+    plafon: 'Rp 5 Jt – Rp 500 Jt',
+    tenor: '6 – 60 bulan',
+    description:
+      'Fasilitas kredit ini ditujukan untuk memenuhi berbagai kebutuhan personal kamu—seperti renovasi rumah, pembelian gadget baru, biaya pendidikan, maupun liburan impian—dengan proses pencairan yang cepat dan cicilan tetap setiap bulan hingga lunas.',
+    rates: [
+      { tenor: 'Tenor 6 – 24 bulan', rate: '9% p.a. flat' },
+      { tenor: 'Tenor 36 – 48 bulan', rate: '10,5% p.a. flat' },
+      { tenor: 'Tenor 60 bulan', rate: '12% p.a. flat' },
+    ],
+    adminFee: 'Rp 250.000 (sekali di awal)',
+    provisionFee: '1% dari plafon',
+    flatNote:
+      'Cara kerja bunga flat: porsi cicilan pokok dan bunga dihitung tetap dari nilai plafon awal setiap bulannya, sehingga nominal angsuranmu selalu sama dan mudah direncanakan sampai lunas.',
+    requirements: [
+      'WNI berusia 21 – 55 tahun',
+      'Memiliki penghasilan tetap minimal Rp 3.000.000/bulan',
+      'Melampirkan e-KTP yang masih berlaku',
+      'Melampirkan NPWP (wajib untuk plafon > Rp 50 Juta)',
+      'Melampirkan slip gaji atau mutasi rekening 3 bulan terakhir',
+    ],
+  },
+  umkm: {
+    kind: 'umkm',
+    name: 'Kredit Produktif UMKM',
+    badgeLabel: 'UMKM',
+    icon: Store,
+    accent: 'from-pinky-500 to-pinky-400',
+    badgeClass: 'bg-pinky-100 text-pinky-700',
+    plafon: 'Rp 10 Jt – Rp 2 M',
+    tenor: '6 – 60 bulan',
+    description:
+      'Fasilitas kredit ini dikhususkan bagi pelaku usaha dan UMKM sebagai tambahan modal kerja, pembelian stok barang dagangan, pengadaan alat produksi, maupun ekspansi cabang usaha dengan suku bunga yang lebih ringan.',
+    rates: [
+      { tenor: 'Tenor 6 – 24 bulan', rate: '7,5% p.a. flat' },
+      { tenor: 'Tenor 36 – 48 bulan', rate: '8,5% p.a. flat' },
+      { tenor: 'Tenor 60 bulan', rate: '9,5% p.a. flat' },
+    ],
+    adminFee: 'Gratis',
+    provisionFee: '0,5% dari plafon',
+    flatNote:
+      'Cara kerja bunga flat: porsi cicilan pokok dan bunga dihitung tetap dari plafon awal setiap bulan, sehingga arus kas usaha lebih terjaga karena angsuran tidak berubah hingga masa kredit berakhir.',
+    requirements: [
+      'WNI berusia minimal 21 tahun',
+      'Usaha telah berjalan aktif minimal 1 tahun',
+      'Melampirkan e-KTP pemilik usaha yang masih berlaku',
+      'Melampirkan NIB atau SKU (Surat Keterangan Usaha)',
+      'Melampirkan NPWP pribadi/usaha',
+      'Melampirkan catatan arus kas atau rekening koran usaha 6 bulan terakhir',
+    ],
+  },
+};
+
+const OCCUPATION_OPTIONS = [
+  'Karyawan Swasta',
+  'PNS/BUMN',
+  'Wiraswasta',
+  'Freelancer',
+  'Lainnya',
+];
+
+const TENOR_OPTIONS = [
+  { value: 6, label: '6 Bulan' },
+  { value: 12, label: '12 Bulan' },
+  { value: 24, label: '24 Bulan' },
+  { value: 36, label: '36 Bulan' },
+  { value: 48, label: '48 Bulan' },
+  { value: 60, label: '60 Bulan' },
+];
+
+function getFlatRate(kind: CreditKind, tenor: number): number {
+  if (kind === 'konsumtif') {
+    if (tenor <= 24) return 0.09;
+    if (tenor <= 48) return 0.105;
+    return 0.12;
+  }
+  if (tenor <= 24) return 0.075;
+  if (tenor <= 48) return 0.085;
+  return 0.095;
+}
+
+interface CreditDetailModalProps {
+  kind: CreditKind;
+  open: boolean;
+  onClose: () => void;
+  onProceed: (kind: CreditKind) => void;
+}
+
+function CreditDetailModal({ kind, open, onClose, onProceed }: CreditDetailModalProps) {
+  const [activeTab, setActiveTab] = useState<'deskripsi' | 'bunga' | 'syarat'>('deskripsi');
+  const detail = CREDIT_DETAILS[kind];
+  const Icon = detail.icon;
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab('deskripsi');
+    }
+  }, [open, kind]);
+
+  const tabs: { key: 'deskripsi' | 'bunga' | 'syarat'; label: string; icon: typeof Info }[] = [
+    { key: 'deskripsi', label: 'Deskripsi Produk', icon: Info },
+    { key: 'bunga', label: 'Suku Bunga & Biaya', icon: Percent },
+    { key: 'syarat', label: 'Syarat & Ketentuan', icon: ClipboardList },
+  ];
+
+  return (
+    <Modal open={open} onClose={onClose} title={`Detail ${detail.name}`} maxWidth="max-w-2xl">
+      <div className="space-y-5">
+        <div className="rounded-2xl bg-gradient-to-br from-primary-50/80 via-white to-pinky-50/80 border border-primary-100 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span
+              className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${detail.accent} flex items-center justify-center shadow-soft shrink-0`}
+            >
+              <Icon className="w-6 h-6 text-white" />
+            </span>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="font-extrabold text-base text-ink">{detail.name}</h4>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide ${detail.badgeClass}`}
+                >
+                  {detail.badgeLabel}
+                </span>
+              </div>
+              <p className="text-xs text-inkSoft mt-0.5">
+                Plafon <strong className="text-ink">{detail.plafon}</strong> • Tenor{' '}
+                <strong className="text-ink">{detail.tenor}</strong>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-primary-50/80 p-1.5 border border-primary-100">
+          {tabs.map((t) => {
+            const active = activeTab === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setActiveTab(t.key)}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] sm:text-xs font-bold transition-all ${
+                  active
+                    ? 'bg-white text-primary-700 shadow-soft border border-primary-100'
+                    : 'text-inkSoft hover:text-primary-600'
+                }`}
+              >
+                <t.icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-center leading-tight">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === 'deskripsi' && (
+          <div className="rounded-2xl bg-white border border-primary-100 p-5 space-y-4 animate-pop-in">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-primary-100 text-primary-700 flex items-center justify-center shrink-0">
+                <Info className="w-4 h-4" />
+              </span>
+              <h5 className="font-extrabold text-sm text-ink">1. Deskripsi Produk</h5>
+            </div>
+            <p className="text-sm text-inkSoft leading-relaxed">{detail.description}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="rounded-xl bg-primary-50/60 border border-primary-100 px-3.5 py-3">
+                <p className="text-[11px] font-bold text-inkSoft uppercase tracking-wide">Plafon Tersedia</p>
+                <p className="text-sm font-extrabold text-primary-700 mt-0.5">{detail.plafon}</p>
+              </div>
+              <div className="rounded-xl bg-pinky-50/60 border border-pinky-100 px-3.5 py-3">
+                <p className="text-[11px] font-bold text-inkSoft uppercase tracking-wide">Pilihan Tenor</p>
+                <p className="text-sm font-extrabold text-pinky-700 mt-0.5">{detail.tenor}</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'bunga' && (
+          <div className="rounded-2xl bg-white border border-primary-100 p-5 space-y-4 animate-pop-in">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-pinky-100 text-pinky-700 flex items-center justify-center shrink-0">
+                <Percent className="w-4 h-4" />
+              </span>
+              <h5 className="font-extrabold text-sm text-ink">2. Rincian Suku Bunga & Biaya</h5>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-primary-100">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-primary-50 text-inkSoft">
+                  <tr>
+                    <th className="px-4 py-2.5 font-bold uppercase tracking-wide text-[11px]">Pilihan Tenor</th>
+                    <th className="px-4 py-2.5 font-bold uppercase tracking-wide text-[11px] text-right">
+                      Suku Bunga
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-primary-100/70 bg-white">
+                  {detail.rates.map((r) => (
+                    <tr key={r.tenor}>
+                      <td className="px-4 py-2.5 font-semibold text-ink">{r.tenor}</td>
+                      <td className="px-4 py-2.5 font-extrabold text-primary-700 text-right">{r.rate}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-xl bg-primary-50/60 border border-primary-100 px-3.5 py-3">
+                <p className="text-[11px] font-bold text-inkSoft uppercase tracking-wide">Biaya Administrasi</p>
+                <p className="text-xs sm:text-sm font-extrabold text-ink mt-0.5">{detail.adminFee}</p>
+              </div>
+              <div className="rounded-xl bg-pinky-50/60 border border-pinky-100 px-3.5 py-3">
+                <p className="text-[11px] font-bold text-inkSoft uppercase tracking-wide">Biaya Provisi</p>
+                <p className="text-xs sm:text-sm font-extrabold text-ink mt-0.5">{detail.provisionFee}</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-primary-50/70 border border-primary-100 px-4 py-3 text-xs text-inkSoft leading-relaxed">
+              <strong className="text-primary-700">Catatan:</strong> {detail.flatNote}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'syarat' && (
+          <div className="rounded-2xl bg-white border border-primary-100 p-5 space-y-3 animate-pop-in">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-primary-100 text-primary-700 flex items-center justify-center shrink-0">
+                <ClipboardList className="w-4 h-4" />
+              </span>
+              <h5 className="font-extrabold text-sm text-ink">3. Syarat & Ketentuan Pengajuan</h5>
+            </div>
+            <ul className="space-y-2.5 pt-1">
+              {detail.requirements.map((req) => (
+                <li key={req} className="flex items-start gap-2.5 text-sm text-inkSoft">
+                  <CheckCircle2 className="w-4 h-4 text-primary-600 mt-0.5 shrink-0" />
+                  <span>{req}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-primary-100 flex flex-col-reverse sm:flex-row gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-outline sm:w-auto w-full !py-2.5 !text-sm"
+          >
+            Tutup
+          </button>
+          <button
+            type="button"
+            onClick={() => onProceed(kind)}
+            className="btn-primary flex-1 !py-2.5 !text-sm"
+          >
+            Lanjut Ajukan Kredit Ini
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 interface CreditFormModalProps {
-  kind: 'konsumtif' | 'umkm';
+  kind: CreditKind;
   open: boolean;
   onClose: () => void;
 }
 
 function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
-  const { setCreditApplication, showToast } = useBank();
-  const [amount, setAmount] = useState(kind === 'konsumtif' ? '20000000' : '50000000');
-  const [tenor, setTenor] = useState(24);
-  const [purpose, setPurpose] = useState('');
-  const [done, setDone] = useState(false);
-
+  const { account, submitCreditApplication, showToast } = useBank();
   const isK = kind === 'konsumtif';
-  const value = parseRupiah(amount);
-  const rate = isK ? 0.09 : 0.075;
-  const monthly = Math.round((value * rate * (tenor / 12)) / tenor + value / tenor);
 
-  const valid = value >= (isK ? 5000000 : 10000000) && purpose.trim().length >= 5;
+  const resolveInitialOccupation = () => {
+    const raw = account?.occupation || '';
+    if (raw.toLowerCase().includes('umkm') || raw.toLowerCase().includes('wirausaha')) {
+      return 'Wiraswasta';
+    }
+    if (OCCUPATION_OPTIONS.includes(raw)) return raw;
+    return isK ? 'Karyawan Swasta' : 'Wiraswasta';
+  };
 
-  const submit = () => {
-    if (!valid) return;
-    setCreditApplication({
-      type: isK ? 'Kredit Konsumtif' : 'Kredit Produktif UMKM',
-      amount: value,
-      tenor,
-      status: 'Menunggu verifikasi',
+  const [applicantName, setApplicantName] = useState(account?.name || '');
+  const [occupation, setOccupation] = useState(resolveInitialOccupation);
+  const [monthlyIncome, setMonthlyIncome] = useState('8000000');
+  const [dependents, setDependents] = useState('0');
+  const [amount, setAmount] = useState(isK ? '20000000' : '50000000');
+  const [tenor, setTenor] = useState(12);
+  const [purpose, setPurpose] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [done, setDone] = useState(false);
+  const [wasSynced, setWasSynced] = useState(true);
+
+  const incomeValue = parseRupiah(monthlyIncome);
+  const dependentsValue = Math.max(0, parseInt(dependents || '0', 10) || 0);
+  const loanValue = parseRupiah(amount);
+  const rate = getFlatRate(kind, tenor);
+  const monthly = Math.round((loanValue * rate * (tenor / 12)) / tenor + loanValue / tenor);
+
+  const minLoan = isK ? 5000000 : 10000000;
+  const valid =
+    applicantName.trim().length >= 3 &&
+    occupation.trim().length > 0 &&
+    incomeValue >= 1000000 &&
+    loanValue >= minLoan &&
+    purpose.trim().length >= 5;
+
+  const submit = async () => {
+    if (!valid || submitting) return;
+    setSubmitting(true);
+    const res = await submitCreditApplication({
+      applicant_name: applicantName.trim(),
+      occupation,
+      monthly_income: incomeValue,
+      dependents: dependentsValue,
+      loan_amount: loanValue,
+      tenor_months: tenor,
+      purpose: purpose.trim(),
+      credit_type: isK ? 'Kredit Konsumtif' : 'Kredit Produktif UMKM',
     });
-    showToast('Pengajuan kredit terkirim! Binky lagi periksa berkasnya.');
-    setDone(true);
+    setSubmitting(false);
+    if (res.ok) {
+      setWasSynced(res.synced);
+      showToast(
+        res.synced
+          ? 'Pengajuan kredit tersimpan di Supabase! Menunggu persetujuan Admin.'
+          : 'Pengajuan kredit tersimpan! Menunggu review Admin.'
+      );
+      setDone(true);
+    }
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={done ? 'Pengajuan Terkirim!' : isK ? 'Ajukan Kredit Konsumtif' : 'Ajukan Kredit UMKM'} maxWidth="max-w-lg">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={done ? 'Pengajuan Terkirim!' : isK ? 'Ajukan Kredit Konsumtif' : 'Ajukan Kredit UMKM'}
+      maxWidth="max-w-lg"
+    >
       {done ? (
         <div className="text-center py-4">
           <div className="flex justify-center animate-float">
             <Binky size={160} mood="excited" accessory="shield" />
           </div>
-          <h4 className="mt-2 text-xl font-extrabold">Berkas Kamu Diproses!</h4>
-          <p className="mt-2 text-sm text-inkSoft">
-            Status pengajuan bisa kamu pantau di kartu status di halaman Kredit. Tim BLINK
-            simulasi akan "menghubungimu" maksimal 1x24 jam.
+          <h4 className="mt-2 text-xl font-extrabold">Berkas Kamu Sedang Ditinjau!</h4>
+          <p className="mt-2 text-sm text-inkSoft leading-relaxed">
+            Pengajuan sebesar <strong className="text-primary-700">{formatRupiah(loanValue)}</strong>{' '}
+            ({tenor} bulan) berstatus <strong>Menunggu Review Admin</strong>.{' '}
+            {wasSynced
+              ? 'Data telah tersinkronisasi ke database Supabase.'
+              : 'Data tersimpan di penyimpanan lokal.'}
           </p>
           <button
             onClick={() => {
@@ -62,60 +409,146 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
       ) : (
         <div className="space-y-4">
           <div>
-            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Plafon Kredit</label>
-            <div className="relative mt-1.5">
-              <span className="absolute left-4 top-1/2 -translate-y-1/2 font-bold text-primary-600">Rp</span>
+            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+              Nama Lengkap
+            </label>
+            <input
+              className="input-field mt-1.5"
+              placeholder="cth. Budi Santoso"
+              value={applicantName}
+              onChange={(e) => setApplicantName(e.target.value)}
+            />
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Pekerjaan
+              </label>
+              <select
+                className="input-field mt-1.5"
+                value={occupation}
+                onChange={(e) => setOccupation(e.target.value)}
+              >
+                {OCCUPATION_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Jumlah Tanggungan
+              </label>
               <input
-                className="input-field !pl-11 font-bold tabular-nums"
-                inputMode="numeric"
-                value={amount ? formatRupiah(value).replace('Rp ', '') : ''}
-                onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))}
+                type="number"
+                min={0}
+                max={20}
+                className="input-field mt-1.5 tabular-nums"
+                placeholder="0"
+                value={dependents}
+                onChange={(e) => setDependents(e.target.value.replace(/\D/g, ''))}
               />
             </div>
           </div>
-          <div>
-            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Tenor: {tenor} bulan</label>
-            <input
-              type="range"
-              min={12}
-              max={60}
-              step={12}
-              value={tenor}
-              onChange={(e) => setTenor(parseInt(e.target.value, 10))}
-              className="w-full mt-2 accent-primary-600 cursor-pointer"
-            />
-            <div className="flex justify-between text-[11px] text-inkSoft">
-              <span>12 bln</span>
-              <span>60 bln</span>
-            </div>
-          </div>
+
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
-              {isK ? 'Tujuan Penggunaan' : 'Tujuan Usaha'}
+              Gaji Per Bulan (Rp)
+            </label>
+            <div className="relative mt-1.5">
+              <span className="absolute left-4 top-1/2 -translate-y-1/2 font-bold text-primary-600">
+                Rp
+              </span>
+              <input
+                className="input-field !pl-11 font-bold tabular-nums"
+                inputMode="numeric"
+                placeholder="8.000.000"
+                value={monthlyIncome ? formatRupiah(incomeValue).replace('Rp ', '') : ''}
+                onChange={(e) => setMonthlyIncome(e.target.value.replace(/\D/g, ''))}
+              />
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Nominal Pengajuan Kredit
+              </label>
+              <div className="relative mt-1.5">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 font-bold text-primary-600">
+                  Rp
+                </span>
+                <input
+                  className="input-field !pl-11 font-bold tabular-nums"
+                  inputMode="numeric"
+                  value={amount ? formatRupiah(loanValue).replace('Rp ', '') : ''}
+                  onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))}
+                />
+              </div>
+              <p className="text-[11px] text-inkSoft mt-1">
+                Min. {formatRupiah(minLoan)}
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Tenor Pinjaman
+              </label>
+              <select
+                className="input-field mt-1.5 font-semibold"
+                value={tenor}
+                onChange={(e) => setTenor(parseInt(e.target.value, 10))}
+              >
+                {TENOR_OPTIONS.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+              {isK ? 'Tujuan Pengajuan Kredit' : 'Tujuan Pengajuan & Usaha'}
             </label>
             <textarea
               className="input-field mt-1.5 min-h-20 resize-none"
-              placeholder={isK ? 'cth. Renovasi rumah & beli laptop kerja' : 'cth. Modal stok warung & pembelian freezer'}
+              placeholder={
+                isK
+                  ? 'cth. Renovasi rumah & beli laptop kerja'
+                  : 'cth. Modal stok warung & pembelian freezer'
+              }
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
             />
           </div>
+
           <div className="rounded-2xl bg-primary-50 border border-primary-100 px-4 py-3">
             <div className="flex justify-between text-sm">
               <span className="text-inkSoft font-semibold">Estimasi angsuran / bulan</span>
-              <span className="font-extrabold text-primary-700 tabular-nums">{formatRupiah(monthly)}</span>
+              <span className="font-extrabold text-primary-700 tabular-nums">
+                {formatRupiah(monthly)}
+              </span>
             </div>
-            <div className="flex justify-between text-sm mt-1">
+            <div className="flex justify-between text-xs mt-1">
               <span className="text-inkSoft font-semibold">Bunga flat</span>
-              <span className="font-extrabold text-ink tabular-nums">{(rate * 100).toLocaleString('id-ID')}% p.a.</span>
+              <span className="font-extrabold text-ink tabular-nums">
+                {(rate * 100).toLocaleString('id-ID')}% p.a.
+              </span>
             </div>
           </div>
+
           <button
             onClick={submit}
-            disabled={!valid}
-            className={`btn-primary w-full ${!valid ? 'opacity-40 cursor-not-allowed hover:scale-100' : ''}`}
+            disabled={!valid || submitting}
+            className={`btn-primary w-full ${
+              !valid || submitting ? 'opacity-40 cursor-not-allowed hover:scale-100' : ''
+            }`}
           >
-            Kirim Pengajuan
+            {submitting ? 'Mengirim Pengajuan...' : 'Kirim Pengajuan Kredit'}
           </button>
         </div>
       )}
@@ -124,8 +557,23 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
 }
 
 export default function CreditPage() {
-  const { creditApplication } = useBank();
-  const [modal, setModal] = useState<'konsumtif' | 'umkm' | null>(null);
+  const {
+    account,
+    creditApplications,
+    loadingCredits,
+    supabaseStatus,
+    refreshCreditApplications,
+  } = useBank();
+  const [modal, setModal] = useState<CreditKind | null>(null);
+  const [detailModal, setDetailModal] = useState<CreditKind | null>(null);
+
+  const myApplications = account
+    ? creditApplications.filter(
+        (app) =>
+          (account.profileId && app.user_id === account.profileId) ||
+          app.applicant_name.trim().toLowerCase() === account.name.trim().toLowerCase()
+      )
+    : creditApplications;
 
   const cards = [
     {
@@ -134,7 +582,7 @@ export default function CreditPage() {
       name: 'Kredit Konsumtif',
       desc: 'Wujudkan keinginan — renovasi rumah, gadget baru, atau liburan impian.',
       plafon: 'Rp 5 Jt – Rp 500 Jt',
-      tenor: '12 – 60 bulan',
+      tenor: '6 – 60 bulan',
       bunga: 'Mulai 9% p.a. flat',
       tujuan: 'Kebutuhan personal & konsumsi',
       accent: 'from-primary-500 to-primary-400',
@@ -147,7 +595,7 @@ export default function CreditPage() {
       name: 'Kredit Produktif UMKM',
       desc: 'Mesin kas untuk usahamu — modal stok, alat produksi, hingga ekspansi cabang.',
       plafon: 'Rp 10 Jt – Rp 2 M',
-      tenor: '12 – 60 bulan',
+      tenor: '6 – 60 bulan',
       bunga: 'Mulai 7,5% p.a. flat',
       tujuan: 'Modal kerja & investasi usaha',
       accent: 'from-pinky-500 to-pinky-400',
@@ -156,10 +604,35 @@ export default function CreditPage() {
     },
   ];
 
+  const getStatusBadge = (status: 'pending' | 'approved' | 'rejected') => {
+    if (status === 'approved') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+          <CheckCircle2 className="w-3 h-3" />
+          Disetujui (Cair)
+        </span>
+      );
+    }
+    if (status === 'rejected') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-pinky-100 text-pinky-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+          <XCircle className="w-3 h-3" />
+          Ditolak
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+        <Clock3 className="w-3 h-3" />
+        Menunggu Review
+      </span>
+    );
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-5 pt-24 pb-20 animate-pop-in">
       <div className="text-center">
-        <span className="section-badge">Kredit BLINK</span>
+        <span className="section-badge">Pengajuan Kredit BLINK</span>
         <h1 className="mt-3 text-3xl md:text-5xl font-extrabold tracking-tight">
           Dana Terpercaya, <span className="text-pinky-500">Prosesnya Enteng</span>
         </h1>
@@ -178,10 +651,14 @@ export default function CreditPage() {
             <div className="absolute -top-8 -right-8 w-36 h-36 rounded-full bg-white/50" />
             <div className="relative">
               <div className="flex items-center justify-between">
-                <span className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${c.accent} flex items-center justify-center shadow-soft`}>
+                <span
+                  className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${c.accent} flex items-center justify-center shadow-soft`}
+                >
                   <c.icon className="w-7 h-7 text-white" />
                 </span>
-                <span className={`rounded-full px-3 py-1 text-[11px] font-extrabold uppercase tracking-wide ${c.badge}`}>
+                <span
+                  className={`rounded-full px-3 py-1 text-[11px] font-extrabold uppercase tracking-wide ${c.badge}`}
+                >
                   {c.kind === 'konsumtif' ? 'Personal' : 'UMKM'}
                 </span>
               </div>
@@ -202,40 +679,118 @@ export default function CreditPage() {
                 ))}
               </div>
 
-              <button onClick={() => setModal(c.kind)} className="btn-primary w-full mt-6 !text-sm">
-                <FileCheck2 className="w-4 h-4" />
-                Ajukan Sekarang
-              </button>
+              <div className="mt-6 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDetailModal(c.kind)}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-full border-2 border-primary-200 bg-white/85 text-primary-700 font-semibold px-6 py-2.5 text-sm transition-all duration-300 hover:bg-white hover:border-primary-400 hover:scale-[1.02] active:scale-95"
+                >
+                  <Info className="w-4 h-4" />
+                  Selengkapnya
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModal(c.kind)}
+                  className="btn-primary w-full !text-sm"
+                >
+                  <FileCheck2 className="w-4 h-4" />
+                  Ajukan Sekarang
+                </button>
+              </div>
             </div>
           </div>
         ))}
       </div>
 
-      {creditApplication && (
-        <div className="mt-8 card-bento p-6 max-w-xl mx-auto border-2 border-emerald-200 bg-emerald-50/50 animate-pop-in">
-          <div className="flex items-start gap-4">
-            <span className="w-12 h-12 rounded-2xl bg-emerald-100 flex items-center justify-center shrink-0">
-              <FileCheck2 className="w-6 h-6 text-emerald-600" />
+      {/* Status & Riwayat Pengajuan Kredit Nasabah */}
+      <div className="mt-10 max-w-3xl mx-auto">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2">
+            <h3 className="text-lg font-extrabold text-ink flex items-center gap-2">
+              <FileCheck2 className="w-5 h-5 text-primary-600" />
+              Status Pengajuan Kredit
+            </h3>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                supabaseStatus === 'connected'
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-primary-100 text-primary-700'
+              }`}
+            >
+              <Database className="w-3 h-3" />
+              {supabaseStatus === 'connected' ? 'Supabase Sync' : 'Lokal'}
             </span>
-            <div className="flex-1">
-              <h4 className="font-extrabold flex items-center gap-2">
-                Status Pengajuan Kredit
-                <span className="rounded-full bg-amber-100 text-amber-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
-                  {creditApplication.status}
-                </span>
-              </h4>
-              <p className="text-sm text-inkSoft mt-1">
-                {creditApplication.type} • {formatRupiah(creditApplication.amount)} •{' '}
-                {creditApplication.tenor} bulan
-              </p>
-              <p className="text-xs text-inkSoft mt-2 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                Berkas diterima. Verifikasi simulasi berjalan 1x24 jam.
-              </p>
-            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => refreshCreditApplications()}
+            disabled={loadingCredits}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white border border-primary-200 px-3.5 py-1.5 text-xs font-bold text-primary-700 hover:bg-primary-50 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingCredits ? 'animate-spin' : ''}`} />
+            Perbarui Status
+          </button>
         </div>
-      )}
+
+        {myApplications.length === 0 ? (
+          <div className="mt-4 card-bento p-6 text-center border-2 border-dashed border-primary-100">
+            <p className="text-sm text-inkSoft">
+              Belum ada pengajuan kredit tercatat. Klik <strong>Ajukan Sekarang</strong> pada salah
+              satu produk kredit di atas untuk mulai mengajukan.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {myApplications.map((app) => (
+              <div
+                key={app.id}
+                className={`card-bento p-5 border-2 animate-pop-in ${
+                  app.status === 'approved'
+                    ? 'border-emerald-200 bg-emerald-50/40'
+                    : app.status === 'rejected'
+                    ? 'border-pinky-200 bg-pinky-50/40'
+                    : 'border-primary-100 bg-white'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-extrabold text-sm text-ink">{app.applicant_name}</h4>
+                      {getStatusBadge(app.status)}
+                    </div>
+                    <p className="text-xs text-inkSoft">
+                      {app.occupation} • Gaji {formatRupiah(app.monthly_income)}/bln •{' '}
+                      {app.dependents} tanggungan
+                    </p>
+                    <p className="text-sm font-extrabold text-primary-700 pt-0.5">
+                      {formatRupiah(app.loan_amount)}{' '}
+                      <span className="font-semibold text-inkSoft text-xs">
+                        • Tenor {app.tenor_months} bulan
+                      </span>
+                    </p>
+                    <p className="text-xs text-inkSoft">
+                      <span className="font-bold text-ink">Tujuan:</span> {app.purpose}
+                    </p>
+                    {app.admin_note && (
+                      <div className="mt-2 rounded-xl bg-white/90 border border-primary-100 px-3 py-2 text-xs text-inkSoft">
+                        <span className="font-bold text-primary-700">Catatan Admin:</span>{' '}
+                        {app.admin_note}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-inkSoft shrink-0 sm:text-right">
+                    {new Date(app.created_at).toLocaleDateString('id-ID', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="mt-12 card-bento p-7 bg-gradient-to-r from-primary-100/60 to-pinky-100/60 flex flex-col sm:flex-row items-center gap-6 max-w-3xl mx-auto">
         <div className="shrink-0 animate-float">
@@ -250,7 +805,22 @@ export default function CreditPage() {
         </div>
       </div>
 
-      <CreditFormModal kind={modal ?? 'konsumtif'} open={modal !== null} onClose={() => setModal(null)} />
+      <CreditDetailModal
+        kind={detailModal ?? 'konsumtif'}
+        open={detailModal !== null}
+        onClose={() => setDetailModal(null)}
+        onProceed={(selectedKind) => {
+          setDetailModal(null);
+          setModal(selectedKind);
+        }}
+      />
+
+      <CreditFormModal
+        key={modal ?? 'none'}
+        kind={modal ?? 'konsumtif'}
+        open={modal !== null}
+        onClose={() => setModal(null)}
+      />
     </div>
   );
 }
