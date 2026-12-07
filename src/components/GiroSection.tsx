@@ -1,8 +1,11 @@
-import { Briefcase, FileText, ShieldCheck, Building2, CheckCircle2, PartyPopper } from 'lucide-react';
+import { Briefcase, FileText, ShieldCheck, Building2, CheckCircle2, PartyPopper, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import Modal from '@/components/Modal';
 import Binky from '@/components/Binky';
 import { useBank } from '@/context/BankContext';
+
+const GIRO_FORM_PUBLIC_URL =
+  'https://docs.google.com/forms/d/e/1FAIpQLSeHy31GPqdJsTta_6QayBbxq19zZSr7l-zOeMeZkYdEmAz4IA/viewform?usp=sf_link';
 
 export default function GiroSection() {
   const { showToast } = useBank();
@@ -74,10 +77,24 @@ export default function GiroSection() {
             </div>
           </div>
 
-          <button onClick={() => setConfirmOpen(true)} className="btn-primary w-full mt-6">
-            <Briefcase className="w-4 h-4" />
-            Simulasi Pembukaan Rekening Giro
-          </button>
+          <div className="mt-6 space-y-2.5">
+            <button onClick={() => setConfirmOpen(true)} className="btn-primary w-full">
+              <Briefcase className="w-4 h-4" />
+              Simulasi Pembukaan Rekening Giro
+            </button>
+            <a
+              href={GIRO_FORM_PUBLIC_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-outline w-full !text-sm"
+            >
+              <ExternalLink className="w-4 h-4" />
+              Daftar Rekening Giro (Google Form)
+            </a>
+            <p className="text-[11px] text-inkSoft leading-relaxed text-center px-1">
+              Pengisian formulir memakan waktu ±2 menit. Demi keamanan, jangan mengunggah foto e-KTP, NPWP, atau spesimen tanda tangan ke formulir.
+            </p>
+          </div>
         </div>
       </div>
 

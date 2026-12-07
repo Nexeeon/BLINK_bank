@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { formatDateInJakarta } from '@/lib/creditBilling';
 
 const supabaseUrl =
   import.meta.env.VITE_SUPABASE_URL || 'https://khhqvjnymfphsfimraey.supabase.co';
@@ -31,12 +32,50 @@ export interface CreditApplicationRecord {
   loan_amount: number;
   tenor_months: number;
   purpose: string;
+  due_day?: number;
   status: CreditStatus;
   admin_note: string | null;
   created_at: string;
   updated_at: string;
   // Optional client-side display metadata
   credit_type?: string;
+}
+
+/**
+ * Resolves authoritative server date (YYYY-MM-DD) in Asia/Jakarta timezone.
+ * Order: (1) Supabase RPC `get_app_server_date`, (2) HTTP Date response header from Supabase REST,
+ * (3) Fallback formatted in Asia/Jakarta.
+ */
+export async function fetchServerDateJakarta(): Promise<{
+  todayIso: string;
+  source: 'supabase_rpc' | 'server_http_header' | 'jakarta_clock_fallback';
+}> {
+  try {
+    const { data, error } = await supabase.rpc('get_app_server_date');
+    if (!error && typeof data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data)) {
+      return { todayIso: data, source: 'supabase_rpc' };
+    }
+  } catch {
+    // fallback below
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/`, {
+      method: 'HEAD',
+      headers: { apikey: supabaseAnonKey },
+    });
+    const dateHeader = res.headers.get('date');
+    if (dateHeader) {
+      const parsed = new Date(dateHeader);
+      if (!Number.isNaN(parsed.getTime())) {
+        return { todayIso: formatDateInJakarta(parsed), source: 'server_http_header' };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  return { todayIso: formatDateInJakarta(new Date()), source: 'jakarta_clock_fallback' };
 }
 
 export interface TransactionRecord {

@@ -12,11 +12,23 @@ import {
   XCircle,
   RefreshCw,
   Database,
+  Calendar,
+  Lock,
+  AlertTriangle,
+  ShieldAlert,
 } from 'lucide-react';
 import Modal from '@/components/Modal';
 import Binky from '@/components/Binky';
 import { useBank } from '@/context/BankContext';
 import { formatRupiah, parseRupiah } from '@/lib/format';
+import {
+  ALLOWED_DUE_DAYS,
+  computeFirstBillingCycle,
+  evaluateBillPaymentWindow,
+  evaluateCreditAccountStatus,
+  formatIsoDateId,
+  type AllowedDueDay,
+} from '@/lib/creditBilling';
 
 type CreditKind = 'konsumtif' | 'umkm';
 
@@ -130,9 +142,16 @@ interface CreditDetailModalProps {
   open: boolean;
   onClose: () => void;
   onProceed: (kind: CreditKind) => void;
+  isBlocked: boolean;
 }
 
-function CreditDetailModal({ kind, open, onClose, onProceed }: CreditDetailModalProps) {
+function CreditDetailModal({
+  kind,
+  open,
+  onClose,
+  onProceed,
+  isBlocked,
+}: CreditDetailModalProps) {
   const [activeTab, setActiveTab] = useState<'deskripsi' | 'bunga' | 'syarat'>('deskripsi');
   const detail = CREDIT_DETAILS[kind];
   const Icon = detail.icon;
@@ -295,11 +314,12 @@ function CreditDetailModal({ kind, open, onClose, onProceed }: CreditDetailModal
           </button>
           <button
             type="button"
+            disabled={isBlocked}
             onClick={() => onProceed(kind)}
-            className="btn-primary flex-1 !py-2.5 !text-sm"
+            className="btn-primary flex-1 !py-2.5 !text-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
           >
-            Lanjut Ajukan Kredit Ini
-            <ArrowRight className="w-4 h-4" />
+            {isBlocked ? 'Akun Diblokir — Hubungi Admin' : 'Lanjut Ajukan Kredit Ini'}
+            {!isBlocked && <ArrowRight className="w-4 h-4" />}
           </button>
         </div>
       </div>
@@ -314,7 +334,7 @@ interface CreditFormModalProps {
 }
 
 function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
-  const { account, submitCreditApplication, showToast } = useBank();
+  const { account, serverDateIso, submitCreditApplication, showToast } = useBank();
   const isK = kind === 'konsumtif';
 
   const resolveInitialOccupation = () => {
@@ -332,16 +352,20 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
   const [dependents, setDependents] = useState('0');
   const [amount, setAmount] = useState(isK ? '20000000' : '50000000');
   const [tenor, setTenor] = useState(12);
+  const [dueDay, setDueDay] = useState<AllowedDueDay>(10);
   const [purpose, setPurpose] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [wasSynced, setWasSynced] = useState(true);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const incomeValue = parseRupiah(monthlyIncome);
   const dependentsValue = Math.max(0, parseInt(dependents || '0', 10) || 0);
   const loanValue = parseRupiah(amount);
   const rate = getFlatRate(kind, tenor);
   const monthly = Math.round((loanValue * rate * (tenor / 12)) / tenor + loanValue / tenor);
+
+  const firstCycle = computeFirstBillingCycle(serverDateIso, dueDay);
 
   const minLoan = isK ? 5000000 : 10000000;
   const valid =
@@ -354,6 +378,7 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
   const submit = async () => {
     if (!valid || submitting) return;
     setSubmitting(true);
+    setSubmitError(null);
     const res = await submitCreditApplication({
       applicant_name: applicantName.trim(),
       occupation,
@@ -362,6 +387,7 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
       loan_amount: loanValue,
       tenor_months: tenor,
       purpose: purpose.trim(),
+      due_day: dueDay,
       credit_type: isK ? 'Kredit Konsumtif' : 'Kredit Produktif UMKM',
     });
     setSubmitting(false);
@@ -373,6 +399,8 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
           : 'Pengajuan kredit tersimpan! Menunggu review Admin.'
       );
       setDone(true);
+    } else if (res.error) {
+      setSubmitError(res.error);
     }
   };
 
@@ -391,7 +419,8 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
           <h4 className="mt-2 text-xl font-extrabold">Berkas Kamu Sedang Ditinjau!</h4>
           <p className="mt-2 text-sm text-inkSoft leading-relaxed">
             Pengajuan sebesar <strong className="text-primary-700">{formatRupiah(loanValue)}</strong>{' '}
-            ({tenor} bulan) berstatus <strong>Menunggu Review Admin</strong>.{' '}
+            ({tenor} bulan, tenggat tanggal <strong>{dueDay}</strong>) berstatus{' '}
+            <strong>Menunggu Review Admin</strong>.{' '}
             {wasSynced
               ? 'Data telah tersinkronisasi ke database Supabase.'
               : 'Data tersimpan di penyimpanan lokal.'}
@@ -410,7 +439,7 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
         <div className="space-y-4">
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
-              Nama Lengkap
+              Nama Lengkap (Debitur)
             </label>
             <input
               className="input-field mt-1.5"
@@ -510,6 +539,40 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
             </div>
           </div>
 
+          {/* Pilihan Tanggal Tenggat Bulanan */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-primary-600" />
+                Pilih Tanggal Tenggat Bulanan
+              </label>
+              <span className="text-[11px] font-bold text-primary-700">Terkunci saat aktif</span>
+            </div>
+            <div className="mt-2 grid grid-cols-6 gap-1.5">
+              {ALLOWED_DUE_DAYS.map((day) => {
+                const active = dueDay === day;
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => setDueDay(day)}
+                    className={`rounded-xl py-2 text-xs font-extrabold transition-all border ${
+                      active
+                        ? 'bg-gradient-to-r from-primary-600 to-pinky-400 text-white border-transparent shadow-soft'
+                        : 'bg-white border-primary-100 text-inkSoft hover:border-primary-400'
+                    }`}
+                  >
+                    Tgl {day}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[11px] text-inkSoft leading-relaxed">
+              Jatuh tempo pertama: <strong className="text-ink">{formatIsoDateId(firstCycle.due_date)}</strong>.
+              Setelah siklus pertama terbit, tanggal tenggat terkunci. Melewati <strong>3 bulan</strong> dari tenggat tertua dapat memicu pemblokiran akun oleh Admin.
+            </p>
+          </div>
+
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
               {isK ? 'Tujuan Pengajuan Kredit' : 'Tujuan Pengajuan & Usaha'}
@@ -541,6 +604,12 @@ function CreditFormModal({ kind, open, onClose }: CreditFormModalProps) {
             </div>
           </div>
 
+          {submitError && (
+            <div className="rounded-xl bg-pinky-50 border border-pinky-200 px-3 py-2 text-xs text-pinky-700">
+              {submitError}
+            </div>
+          )}
+
           <button
             onClick={submit}
             disabled={!valid || submitting}
@@ -560,12 +629,18 @@ export default function CreditPage() {
   const {
     account,
     creditApplications,
+    creditAccounts,
+    creditBills,
+    serverDateIso,
+    serverDateSource,
     loadingCredits,
     supabaseStatus,
     refreshCreditApplications,
+    payCreditBill,
   } = useBank();
   const [modal, setModal] = useState<CreditKind | null>(null);
   const [detailModal, setDetailModal] = useState<CreditKind | null>(null);
+  const [payingBillId, setPayingBillId] = useState<string | null>(null);
 
   const myApplications = account
     ? creditApplications.filter(
@@ -574,6 +649,16 @@ export default function CreditPage() {
           app.applicant_name.trim().toLowerCase() === account.name.trim().toLowerCase()
       )
     : creditApplications;
+
+  const myCreditAccounts = account
+    ? creditAccounts.filter(
+        (ca) =>
+          (account.profileId && ca.user_id === account.profileId) ||
+          ca.borrower_name.trim().toLowerCase() === account.name.trim().toLowerCase()
+      )
+    : creditAccounts;
+
+  const hasBlockedAccount = myCreditAccounts.some((ca) => ca.account_status === 'BLOCKED');
 
   const cards = [
     {
@@ -627,6 +712,12 @@ export default function CreditPage() {
         Menunggu Review
       </span>
     );
+  };
+
+  const handlePayBill = async (billId: string) => {
+    setPayingBillId(billId);
+    await payCreditBill(billId);
+    setPayingBillId(null);
   };
 
   return (
@@ -690,17 +781,173 @@ export default function CreditPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={hasBlockedAccount}
                   onClick={() => setModal(c.kind)}
-                  className="btn-primary w-full !text-sm"
+                  className="btn-primary w-full !text-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
                 >
                   <FileCheck2 className="w-4 h-4" />
-                  Ajukan Sekarang
+                  {hasBlockedAccount ? 'Fasilitas Diblokir' : 'Ajukan Sekarang'}
                 </button>
               </div>
             </div>
           </div>
         ))}
       </div>
+
+      {/* Fasilitas & Tagihan Kredit Bertenggat (Nasabah / Debitur) */}
+      {myCreditAccounts.length > 0 && (
+        <div className="mt-10 max-w-3xl mx-auto space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-lg font-extrabold text-ink flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-primary-600" />
+              Tagihan Kredit & Tenggat Bulanan
+            </h3>
+            <span className="text-[11px] font-bold text-inkSoft rounded-full bg-white border border-primary-100 px-3 py-1">
+              Tanggal Server (WIB): <strong className="text-primary-700">{formatIsoDateId(serverDateIso)}</strong>
+              {serverDateSource === 'supabase_rpc' ? ' • Server DB' : ''}
+            </span>
+          </div>
+
+          {myCreditAccounts.map((ca) => {
+            const summary = evaluateCreditAccountStatus(ca, creditBills, serverDateIso);
+            const billsForAccount = creditBills
+              .filter((b) => b.credit_account_id === ca.id)
+              .sort((a, b) => b.due_date.localeCompare(a.due_date));
+
+            return (
+              <div
+                key={ca.id}
+                className={`card-bento p-6 space-y-4 border-2 ${
+                  ca.account_status === 'BLOCKED'
+                    ? 'border-pinky-300 bg-pinky-50/40'
+                    : summary.eligibility === 'ELIGIBLE_FOR_BLOCK' || summary.eligibility === 'OVERDUE'
+                    ? 'border-amber-200 bg-amber-50/20'
+                    : 'border-primary-100'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-extrabold text-base text-ink">{ca.borrower_name}</h4>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-primary-100 text-primary-700 px-2.5 py-0.5 text-[10px] font-extrabold">
+                        <Lock className="w-3 h-3" />
+                        Tenggat: Setiap Tgl {ca.due_day} (Terkunci)
+                      </span>
+                      {ca.account_status === 'BLOCKED' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-pinky-100 text-pinky-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                          <ShieldAlert className="w-3 h-3" />
+                          Akun Diblokir
+                        </span>
+                      ) : summary.overdueDays > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                          <AlertTriangle className="w-3 h-3" />
+                          Terlambat {summary.overdueDays} hari
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Aktif
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-inkSoft mt-1">
+                      Plafon {formatRupiah(ca.loan_amount)} • Cicilan{' '}
+                      <strong className="text-ink">{formatRupiah(ca.monthly_installment)}/bln</strong> • Tenor{' '}
+                      {ca.tenor_months} bulan
+                    </p>
+                  </div>
+
+                  {summary.blockThresholdDate && summary.overdueDays > 0 && ca.account_status === 'ACTIVE' && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800 shrink-0">
+                      Batas 3 bulan: <strong>{formatIsoDateId(summary.blockThresholdDate)}</strong>
+                    </div>
+                  )}
+                </div>
+
+                {ca.account_status === 'BLOCKED' && (
+                  <div className="rounded-2xl bg-pinky-50 border border-pinky-200 p-3.5 text-xs text-pinky-800 flex items-start gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-pinky-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-extrabold">Fasilitas Kredit Dibatasi (Diblokir Admin)</p>
+                      <p className="mt-0.5 leading-relaxed">
+                        {ca.block_reason || 'Melewati batas tunggakan 3 bulan.'}{' '}
+                        {ca.blocked_by ? `Diproses oleh ${ca.blocked_by}. ` : ''}
+                        Riwayat tagihan tetap tersimpan, namun pengajuan dan pembayaran mandiri dinonaktifkan sampai penyelesaian melalui Admin BLINK.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {billsForAccount.map((bill) => {
+                    const paymentWindow = evaluateBillPaymentWindow(ca, bill, serverDateIso);
+                    return (
+                      <div
+                        key={bill.id}
+                        className="rounded-2xl bg-white border border-primary-100 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-extrabold text-sm text-ink">
+                              Tagihan Siklus {bill.billing_month}
+                            </p>
+                            {bill.status === 'PAID' ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Lunas
+                              </span>
+                            ) : paymentWindow.canPay ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-primary-100 text-primary-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                                <Clock3 className="w-3 h-3" />
+                                Jendela Bayar Aktif
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-pinky-100 text-pinky-700 px-2.5 py-0.5 text-[10px] font-extrabold uppercase">
+                                <XCircle className="w-3 h-3" />
+                                Terkunci
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-inkSoft">
+                            Nominal:{' '}
+                            <strong className="text-primary-700 tabular-nums">
+                              {formatRupiah(bill.amount)}
+                            </strong>{' '}
+                            • Tenggat bulan ini:{' '}
+                            <strong className="text-ink">{formatIsoDateId(bill.due_date)}</strong>
+                          </p>
+                          <p className="text-[11px] text-inkSoft leading-relaxed">
+                            {bill.status === 'PAID' && bill.paid_at
+                              ? `Dibayar pada ${new Date(bill.paid_at).toLocaleString('id-ID')}`
+                              : paymentWindow.reason}
+                          </p>
+                        </div>
+
+                        {bill.status !== 'PAID' && (
+                          <div className="shrink-0">
+                            <button
+                              type="button"
+                              disabled={!paymentWindow.canPay || payingBillId === bill.id}
+                              onClick={() => handlePayBill(bill.id)}
+                              className="btn-primary !px-5 !py-2 !text-xs w-full sm:w-auto disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:scale-100"
+                            >
+                              {payingBillId === bill.id
+                                ? 'Memproses...'
+                                : paymentWindow.canPay
+                                ? 'Bayar Tagihan'
+                                : 'Pembayaran Terkunci'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Status & Riwayat Pengajuan Kredit Nasabah */}
       <div className="mt-10 max-w-3xl mx-auto">
@@ -760,7 +1007,7 @@ export default function CreditPage() {
                     </div>
                     <p className="text-xs text-inkSoft">
                       {app.occupation} • Gaji {formatRupiah(app.monthly_income)}/bln •{' '}
-                      {app.dependents} tanggungan
+                      {app.dependents} tanggungan • Tenggat Tgl {app.due_day || 10}
                     </p>
                     <p className="text-sm font-extrabold text-primary-700 pt-0.5">
                       {formatRupiah(app.loan_amount)}{' '}
@@ -799,8 +1046,7 @@ export default function CreditPage() {
         <div className="text-center sm:text-left">
           <h3 className="text-lg font-extrabold">Tips dari Binky</h3>
           <p className="text-sm text-inkSoft mt-1 leading-relaxed">
-            "Ajukan kredit sesuai kemampuanmu, ya! Idealnya angsuran maksimal 30% dari
-            penghasilan bulanan biar keuangan tetap sehat dan hati pun tenang."
+            "Ajukan kredit sesuai kemampuanmu dan bayar sebelum tanggal tenggat bulanan, ya! Idealnya angsuran maksimal 30% dari penghasilan bulanan biar keuangan tetap sehat."
           </p>
         </div>
       </div>
@@ -809,6 +1055,7 @@ export default function CreditPage() {
         kind={detailModal ?? 'konsumtif'}
         open={detailModal !== null}
         onClose={() => setDetailModal(null)}
+        isBlocked={hasBlockedAccount}
         onProceed={(selectedKind) => {
           setDetailModal(null);
           setModal(selectedKind);
