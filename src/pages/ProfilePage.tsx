@@ -40,7 +40,7 @@ const occupationOptions = [
 ];
 
 export default function ProfilePage({ onNavigate }: ProfilePageProps) {
-  const { account, updateAccount, updatePassword, showToast } = useBank();
+  const { account, updateProfileAndPassword, showToast } = useBank();
   const [activeTab, setActiveTab] = useState<'info' | 'security'>('info');
 
   // Form states for personal info
@@ -108,33 +108,40 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
   };
 
   // Handle save personal info
-  const handleSaveInfo = (e: React.FormEvent) => {
+  const handleSaveInfo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       showToast('Nama lengkap tidak boleh kosong.');
       return;
     }
-    if (!/^\d{16}$/.test(nik)) {
+    if (nik && !/^\d{16}$/.test(nik)) {
       showToast('NIK harus berupa 16 digit angka.');
       return;
     }
 
-    updateAccount({
-      name: name.trim(),
-      nik,
-      email: email.trim(),
-      phone: phone.trim(),
-      birthDate,
-      occupation,
-      address: address.trim(),
+    const res = await updateProfileAndPassword({
+      fullName: name.trim(),
+      extra: {
+        nik,
+        email: email.trim(),
+        phone: phone.trim(),
+        birthDate,
+        occupation,
+        address: address.trim(),
+      },
     });
 
+    if (!res.ok) {
+      showToast(res.error || 'Gagal menyimpan perubahan profil.');
+      return;
+    }
+
     setInfoSaved(true);
-    showToast('Data profil berhasil diperbarui! Binky sudah menyimpan perubahanmu.');
+    showToast('Data profil berhasil diperbarui & tersinkronisasi ke Supabase!');
     setTimeout(() => setInfoSaved(false), 3000);
   };
 
-  // Handle update Password via Supabase Auth
+  // Handle update Password via Supabase RPC
   const handleUpdatePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
@@ -151,7 +158,10 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
     }
 
     setUpdatingPassword(true);
-    const res = await updatePassword(newPin);
+    const res = await updateProfileAndPassword({
+      fullName: account.name,
+      newPassword: newPin,
+    });
     setUpdatingPassword(false);
 
     if (!res.ok) {
@@ -335,7 +345,6 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
                     type="text"
                     inputMode="numeric"
                     maxLength={16}
-                    required
                     className="input-field mt-1.5 font-mono tabular-nums font-semibold"
                     placeholder="16 digit NIK KTP"
                     value={nik}
@@ -443,12 +452,12 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
                   Keamanan & Ubah Kata Sandi
                 </h3>
                 <p className="text-xs text-inkSoft mt-0.5">
-                  Perbarui kata sandi akunmu untuk login lintas perangkat secara aman melalui Supabase Auth.
+                  Perbarui kata sandi akunmu untuk login lintas perangkat secara aman.
                 </p>
               </div>
               <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-pinky-50 border border-pinky-200 px-3 py-1 text-xs font-bold text-pinky-700">
                 <KeyRound className="w-3.5 h-3.5" />
-                Supabase Auth
+                Supabase RPC
               </span>
             </div>
 
@@ -531,7 +540,7 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
               <div className="rounded-2xl bg-primary-50/60 border border-primary-100 p-3.5 text-xs text-inkSoft flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-primary-600 shrink-0 mt-0.5" />
                 <p>
-                  Perubahan kata sandi diproses langsung melalui Supabase Auth tanpa menyimpan sandi plaintext di browser.
+                  Perubahan kata sandi disimpan terenkripsi di database Supabase agar langsung berlaku di seluruh perangkat.
                 </p>
               </div>
 

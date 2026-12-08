@@ -11,7 +11,7 @@ interface LoginModalProps {
 }
 
 export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalProps) {
-  const { account, signInWithEmail, showToast } = useBank();
+  const { account, signInWithIdentifier, showToast } = useBank();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -37,16 +37,16 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
 
     const normalizedIdentifier = identifier.trim().toLowerCase();
     if (!normalizedIdentifier || !password) {
-      setError('Masukkan email dan kata sandi terlebih dahulu.');
+      setError('Masukkan email atau username dan kata sandi terlebih dahulu.');
       return;
     }
 
     setLoading(true);
-    const res = await signInWithEmail(normalizedIdentifier, password);
+    const res = await signInWithIdentifier(normalizedIdentifier, password);
     setLoading(false);
 
     if (!res.ok) {
-      setError(res.error || 'Email atau kata sandi tidak sesuai. Silakan coba lagi.');
+      setError(res.error || 'Email / username atau kata sandi tidak sesuai.');
       return;
     }
 
@@ -65,19 +65,19 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
           Smart Banking, Happy Living
         </p>
         <p className="mt-1.5 text-sm text-inkSoft">
-          Masuk dengan email dan kata sandi akun BLINK kamu dari perangkat mana saja.
+          Masuk dengan email atau username akun Nasabah / Analis Kredit dari perangkat mana saja.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-5 text-left space-y-3.5">
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-primary-600" />
-              Email Terdaftar
+              Email / Username
             </label>
             <input
-              type="email"
+              type="text"
               className="input-field mt-1.5"
-              placeholder="cth. budi@email.com"
+              placeholder="cth. analis1 atau budi@email.com"
               value={identifier}
               disabled={loading}
               onChange={(e) => {

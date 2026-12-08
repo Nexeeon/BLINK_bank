@@ -79,13 +79,13 @@ const products: {
 ];
 
 function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFormProps) {
-  const { signUpWithEmail, showToast } = useBank();
+  const { registerAccount, showToast } = useBank();
   const [selectedProduct, setSelectedProduct] = useState<'savers' | 'puresave'>(defaultProduct);
   const [form, setForm] = useState({
     name: '',
     nik: '',
     phone: '',
-    email: '',
+    identifier: '',
     password: '',
     deposit: '1000000',
   });
@@ -104,13 +104,13 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
   }
 
   const depositValue = parseRupiah(form.deposit);
-  const normalizedEmail = form.email.trim().toLowerCase();
-  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
+  const normalizedIdentifier = form.identifier.trim().toLowerCase();
+  const validIdentifier = normalizedIdentifier.length >= 3 && !/\s/.test(normalizedIdentifier);
   const valid =
     form.name.trim().length >= 3 &&
     /^\d{16}$/.test(form.nik) &&
     /^\d{9,13}$/.test(form.phone.replace(/\D/g, '')) &&
-    validEmail &&
+    validIdentifier &&
     form.password.length >= 6 &&
     depositValue >= 50000;
 
@@ -119,8 +119,8 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
     setError(null);
     setSubmitting(true);
     const isPure = selectedProduct === 'puresave';
-    const res = await signUpWithEmail({
-      email: normalizedEmail,
+    const res = await registerAccount({
+      identifier: normalizedIdentifier,
       password: form.password,
       fullName: form.name.trim(),
       nik: form.nik,
@@ -134,12 +134,6 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
 
     if (!res.ok) {
       setError(res.error || 'Gagal mendaftarkan akun. Periksa kembali data Anda.');
-      return;
-    }
-
-    if (res.needsEmailConfirm) {
-      showToast('Akun dibuat! Cek email untuk konfirmasi sebelum masuk.');
-      onClose();
       return;
     }
 
@@ -266,14 +260,17 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
           </div>
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Email (Login Akun)</label>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Email / Username <span className="text-primary-600 normal-case">(min. 3 karakter)</span>
+              </label>
               <input
                 className="input-field mt-1.5"
-                placeholder="cth. budi@email.com"
-                type="email"
-                value={form.email}
+                placeholder="cth. budi@email.com atau budi.blink"
+                type="text"
+                value={form.identifier}
+                disabled={submitting}
                 onChange={(e) => {
-                  setForm({ ...form, email: e.target.value });
+                  setForm({ ...form, identifier: e.target.value });
                   setError(null);
                 }}
               />
@@ -287,6 +284,7 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
                 placeholder="Buat kata sandi login"
                 type="password"
                 value={form.password}
+                disabled={submitting}
                 onChange={(e) => {
                   setForm({ ...form, password: e.target.value });
                   setError(null);

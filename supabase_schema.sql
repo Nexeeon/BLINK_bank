@@ -322,6 +322,198 @@ drop policy if exists "Allow all access on audit_logs" on public.audit_logs;
 create policy "Allow all access on audit_logs"
   on public.audit_logs for all using (true) with check (true);
 
--- 9. Akun Nasabah dibuat lewat Supabase Auth (signUp).
--- Untuk menetapkan role Analis Kredit setelah user dibuat di Supabase Auth, jalankan:
--- update public.profiles set role = 'admin' where lower(email) in ('analis1@blinkbank.id', 'analis2@blinkbank.id');
+-- 9. Akun Simulasi Lintas Perangkat (Supabase RPC)
+create extension if not exists pgcrypto;
+
+create table if not exists public.sim_accounts (
+  id uuid primary key default gen_random_uuid(),
+  identifier text not null,
+  full_name text not null,
+  nik text,
+  phone text,
+  role text not null default 'nasabah',
+  balance bigint not null default 50000,
+  password_hash text not null,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists sim_accounts_identifier_uidx
+  on public.sim_accounts (lower(identifier));
+
+alter table public.sim_accounts enable row level security;
+
+create or replace function public.sim_register(
+  p_identifier text,
+  p_password text,
+  p_full_name text,
+  p_nik text default null,
+  p_phone text default null,
+  p_balance bigint default 50000
+)
+returns table (
+  id uuid,
+  identifier text,
+  full_name text,
+  role text,
+  balance bigint
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id text := lower(trim(p_identifier));
+begin
+  if length(v_id) < 3 then
+    raise exception 'Identifier minimal 3 karakter';
+  end if;
+  if length(p_password) < 6 then
+    raise exception 'Kata sandi minimal 6 karakter';
+  end if;
+
+  return query
+  insert into public.sim_accounts (
+    identifier,
+    full_name,
+    nik,
+    phone,
+    role,
+    balance,
+    password_hash
+  )
+  values (
+    v_id,
+    trim(p_full_name),
+    p_nik,
+    p_phone,
+    'nasabah',
+    greatest(coalesce(p_balance, 50000), 10000),
+    crypt(p_password, gen_salt('bf'))
+  )
+  returning
+    sim_accounts.id,
+    sim_accounts.identifier,
+    sim_accounts.full_name,
+    sim_accounts.role,
+    sim_accounts.balance;
+end;
+$$;
+
+create or replace function public.sim_login(
+  p_identifier text,
+  p_password text
+)
+returns table (
+  id uuid,
+  identifier text,
+  full_name text,
+  role text,
+  balance bigint
+)
+language sql
+security definer
+set search_path = public
+as $$
+  select
+    a.id,
+    a.identifier,
+    a.full_name,
+    a.role,
+    a.balance
+  from public.sim_accounts a
+  where lower(a.identifier) = lower(trim(p_identifier))
+    and a.password_hash = crypt(p_password, a.password_hash)
+  limit 1;
+$$;
+
+create or replace function public.sim_get_account(p_id uuid)
+returns table (
+  id uuid,
+  identifier text,
+  full_name text,
+  role text,
+  balance bigint
+)
+language sql
+security definer
+set search_path = public
+as $$
+  select
+    a.id,
+    a.identifier,
+    a.full_name,
+    a.role,
+    a.balance
+  from public.sim_accounts a
+  where a.id = p_id
+  limit 1;
+$$;
+
+create or replace function public.sim_update_balance(
+  p_id uuid,
+  p_balance bigint
+)
+returns table (
+  id uuid,
+  balance bigint
+)
+language sql
+security definer
+set search_path = public
+as $$
+  update public.sim_accounts
+     set balance = greatest(p_balance, 0)
+   where id = p_id
+  returning sim_accounts.id, sim_accounts.balance;
+$$;
+
+create or replace function public.sim_update_profile(
+  p_id uuid,
+  p_full_name text,
+  p_new_password text default null
+)
+returns table (
+  id uuid,
+  identifier text,
+  full_name text,
+  role text,
+  balance bigint
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if p_new_password is not null and length(p_new_password) > 0 and length(p_new_password) < 6 then
+    raise exception 'Kata sandi minimal 6 karakter';
+  end if;
+
+  return query
+  update public.sim_accounts
+     set full_name = coalesce(nullif(trim(p_full_name), ''), full_name),
+         password_hash = case
+           when p_new_password is not null and length(p_new_password) >= 6
+             then crypt(p_new_password, gen_salt('bf'))
+           else password_hash
+         end
+   where id = p_id
+  returning
+    sim_accounts.id,
+    sim_accounts.identifier,
+    sim_accounts.full_name,
+    sim_accounts.role,
+    sim_accounts.balance;
+end;
+$$;
+
+grant execute on function public.sim_register(text, text, text, text, text, bigint) to anon, authenticated;
+grant execute on function public.sim_login(text, text) to anon, authenticated;
+grant execute on function public.sim_get_account(uuid) to anon, authenticated;
+grant execute on function public.sim_update_balance(uuid, bigint) to anon, authenticated;
+grant execute on function public.sim_update_profile(uuid, text, text) to anon, authenticated;
+
+insert into public.sim_accounts (identifier, full_name, role, balance, password_hash)
+values
+  ('analis1', 'Analis Kredit 1', 'admin', 1000000, crypt('analis123', gen_salt('bf'))),
+  ('analis2', 'Analis Kredit 2', 'admin', 1000000, crypt('analis123', gen_salt('bf')))
+on conflict (lower(identifier)) do nothing;

@@ -1,19 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
 import { useLocalStorage } from '@/lib/useLocalStorage';
 import { formatRupiah } from '@/lib/format';
 import {
   supabase,
-  fetchOrCreateAuthProfile,
   fetchUserTransactions,
-  syncProfileBalance,
-  syncProfileName,
   insertTransactionRecord,
   fetchServerDateJakarta,
   isAdminRole,
   type CreditApplicationRecord,
   type CreditStatus,
-  type ProfileRecord,
   type UserRole,
 } from '@/lib/supabase';
 import {
@@ -67,45 +62,41 @@ function deterministicAccountNumber(userId: string): string {
   return '8' + String(Math.abs(hash)).padStart(9, '0');
 }
 
-function buildAccountFromSession(user: User, profile: ProfileRecord | null): Account {
-  const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const email = profile?.email || user.email || '';
-  const name =
-    profile?.full_name ||
-    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
-    email.split('@')[0] ||
-    'Nasabah BLINK';
-  const productType = meta.product_type === 'puresave' ? 'puresave' : 'savers';
-  const productName =
-    typeof meta.product_name === 'string' && meta.product_name
-      ? meta.product_name
-      : productType === 'puresave'
-      ? 'BLINK PureSave'
-      : 'BLINK Savers';
-  const number =
-    profile?.account_number ||
-    (typeof meta.account_number === 'string' && meta.account_number) ||
-    deterministicAccountNumber(user.id);
+export const SIM_ACCOUNT_ID_KEY = 'blink-sim-account-id';
 
+export interface SimAccountRow {
+  id: string;
+  identifier: string;
+  full_name: string;
+  role: UserRole;
+  balance: number;
+}
+
+function buildAccountFromSimRow(
+  row: SimAccountRow,
+  extra?: Partial<Account>
+): Account {
   return {
-    name,
-    nik: typeof meta.nik === 'string' ? meta.nik : '',
-    phone: typeof meta.phone === 'string' ? meta.phone : '',
-    email,
-    number,
-    balance: profile ? Number(profile.balance) : Number(meta.initial_balance ?? 1000000),
-    productType,
-    productName,
-    birthDate: typeof meta.birth_date === 'string' ? meta.birth_date : '2001-08-17',
-    occupation:
-      typeof meta.occupation === 'string' ? meta.occupation : 'Wirausaha / Pelaku UMKM',
-    address:
-      typeof meta.address === 'string'
-        ? meta.address
-        : 'Jl. Melati Pastel No. 28, Menteng, Jakarta Pusat',
-    profileId: user.id,
-    role: profile?.role || 'nasabah',
+    name: row.full_name,
+    nik: extra?.nik || '',
+    phone: extra?.phone || '',
+    email: row.identifier,
+    number: extra?.number || deterministicAccountNumber(row.id),
+    balance: Number(row.balance ?? 0),
+    productType: extra?.productType || 'savers',
+    productName: extra?.productName || 'BLINK Savers',
+    birthDate: extra?.birthDate || '2001-08-17',
+    occupation: extra?.occupation || 'Wirausaha / Pelaku UMKM',
+    address: extra?.address || 'Jl. Melati Pastel No. 28, Menteng, Jakarta Pusat',
+    profileId: row.id,
+    role: row.role || 'nasabah',
   };
+}
+
+function extractRpcRow<T>(data: T | T[] | null): T | null {
+  if (!data) return null;
+  if (Array.isArray(data)) return data[0] ?? null;
+  return data;
 }
 
 export interface Transaction {
@@ -130,7 +121,7 @@ export interface CreditApplicationInput {
 }
 
 export interface SignUpInput {
-  email: string;
+  identifier: string;
   password: string;
   fullName: string;
   nik: string;
@@ -145,16 +136,20 @@ interface BankState {
   account: Account | null;
   authLoading: boolean;
   updateAccount: (data: Partial<Account>) => void;
-  updatePassword: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
-  signInWithEmail: (
+  updateProfileAndPassword: (params: {
+    fullName: string;
+    newPassword?: string;
+    extra?: Partial<Account>;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  signInWithIdentifier: (
     identifier: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
-  signUpWithEmail: (
+  registerAccount: (
     input: SignUpInput
-  ) => Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   adminUser: AdminUser | null;
-  logoutAdmin: () => Promise<void>;
+  logoutAdmin: () => void;
   balanceVisible: boolean;
   setBalanceVisible: (v: boolean) => void;
   transactions: Transaction[];
@@ -239,48 +234,36 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
     return res.todayIso;
   }, []);
 
-  const hydrateFromAuthUser = useCallback(async (user: User): Promise<Account> => {
-    const meta = (user.user_metadata || {}) as Record<string, unknown>;
-    const email = (user.email || '').trim().toLowerCase();
-    const fallbackName =
-      (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
-      email.split('@')[0] ||
-      'Nasabah BLINK';
-    const initialBalance =
-      typeof meta.initial_balance === 'number' ? meta.initial_balance : 1000000;
-    const accountNumber =
-      typeof meta.account_number === 'string' && meta.account_number
-        ? meta.account_number
-        : deterministicAccountNumber(user.id);
+  const hydrateFromSimRow = useCallback(
+    async (row: SimAccountRow, extra?: Partial<Account>): Promise<Account> => {
+      const hydrated = buildAccountFromSimRow(row, extra);
+      setAccountRaw(hydrated);
+      setSessionEnded(false);
 
-    const profile = await fetchOrCreateAuthProfile({
-      userId: user.id,
-      email,
-      fullName: fallbackName,
-      accountNumber,
-      balance: initialBalance,
-    });
+      try {
+        window.localStorage.setItem(SIM_ACCOUNT_ID_KEY, row.id);
+      } catch {
+        // ignore storage errors
+      }
 
-    const hydrated = buildAccountFromSession(user, profile);
-    setAccountRaw(hydrated);
-    setSessionEnded(false);
+      const txRows = await fetchUserTransactions(row.id);
+      setTransactions(
+        txRows.map((tx) => ({
+          id: tx.id,
+          type: (tx.type as Transaction['type']) || 'transfer',
+          title: tx.title,
+          detail: 'Tersinkronisasi Supabase',
+          amount: Number(tx.amount),
+          timestamp: new Date(tx.created_at).getTime() || Date.now(),
+        }))
+      );
 
-    const txRows = await fetchUserTransactions(user.id);
-    setTransactions(
-      txRows.map((row) => ({
-        id: row.id,
-        type: (row.type as Transaction['type']) || 'transfer',
-        title: row.title,
-        detail: 'Tersinkronisasi Supabase',
-        amount: Number(row.amount),
-        timestamp: new Date(row.created_at).getTime() || Date.now(),
-      }))
-    );
+      return hydrated;
+    },
+    []
+  );
 
-    return hydrated;
-  }, []);
-
-  // Remove any legacy localStorage credential/account keys & restore Supabase session
+  // Hydrate session from blink-sim-account-id -> sim_get_account
   useEffect(() => {
     try {
       window.localStorage.removeItem('blink-account');
@@ -291,110 +274,144 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
     }
 
     let mounted = true;
-    supabase.auth
-      .getSession()
-      .then(async ({ data: { session } }) => {
+    let savedId: string | null = null;
+    try {
+      savedId = window.localStorage.getItem(SIM_ACCOUNT_ID_KEY);
+    } catch {
+      savedId = null;
+    }
+
+    if (!savedId) {
+      setAuthLoading(false);
+      return;
+    }
+
+    Promise.resolve(supabase.rpc('sim_get_account', { p_id: savedId }))
+      .then(async ({ data, error }) => {
         if (!mounted) return;
-        if (session?.user) {
-          await hydrateFromAuthUser(session.user);
-        } else {
+        const row = extractRpcRow<SimAccountRow>(data as SimAccountRow | SimAccountRow[] | null);
+        if (error || !row) {
+          try {
+            window.localStorage.removeItem(SIM_ACCOUNT_ID_KEY);
+          } catch {
+            // ignore
+          }
           setAccountRaw(null);
+          return;
         }
+        await hydrateFromSimRow(row);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        try {
+          window.localStorage.removeItem(SIM_ACCOUNT_ID_KEY);
+        } catch {
+          // ignore
+        }
+        setAccountRaw(null);
       })
       .finally(() => {
         if (mounted) setAuthLoading(false);
       });
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!mounted) return;
-      if (event === 'SIGNED_OUT' || !session?.user) {
-        setAccountRaw(null);
-        setTransactions([]);
-      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-        void hydrateFromAuthUser(session.user);
-      }
-    });
-
     return () => {
       mounted = false;
-      subscription.unsubscribe();
     };
-  }, [hydrateFromAuthUser]);
+  }, [hydrateFromSimRow]);
 
-  const signInWithEmail = useCallback(
+  const signInWithIdentifier = useCallback(
     async (
       identifier: string,
       password: string
     ): Promise<{ ok: boolean; error?: string; role?: UserRole }> => {
-      const normalizedEmail = identifier.trim().toLowerCase();
-      if (!normalizedEmail || !password) {
-        return { ok: false, error: 'Masukkan email dan kata sandi terlebih dahulu.' };
+      const normalizedIdentifier = identifier.trim().toLowerCase();
+      if (!normalizedIdentifier || !password) {
+        return { ok: false, error: 'Masukkan email/username dan kata sandi terlebih dahulu.' };
       }
 
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: normalizedEmail,
-        password,
-      });
-
-      if (error || !data.user) {
-        return {
-          ok: false,
-          error: error?.message || 'Email atau kata sandi tidak sesuai.',
-        };
-      }
-
-      const hydrated = await hydrateFromAuthUser(data.user);
-      return { ok: true, role: hydrated.role };
-    },
-    [hydrateFromAuthUser]
-  );
-
-  const signUpWithEmail = useCallback(
-    async (
-      input: SignUpInput
-    ): Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }> => {
-      const normalizedEmail = input.email.trim().toLowerCase();
-      const { data, error } = await supabase.auth.signUp({
-        email: normalizedEmail,
-        password: input.password,
-        options: {
-          data: {
-            full_name: input.fullName.trim(),
-            nik: input.nik,
-            phone: input.phone,
-            product_type: input.productType,
-            product_name: input.productName,
-            account_number: input.accountNumber,
-            initial_balance: input.balance,
-          },
-        },
+      const { data, error } = await supabase.rpc('sim_login', {
+        p_identifier: normalizedIdentifier,
+        p_password: password,
       });
 
       if (error) {
-        return { ok: false, error: error.message };
+        return {
+          ok: false,
+          error: error.message || 'Gagal terhubung ke layanan login.',
+        };
       }
 
-      if (data.user && data.session) {
-        await hydrateFromAuthUser(data.user);
-        return { ok: true };
+      const row = extractRpcRow<SimAccountRow>(data as SimAccountRow | SimAccountRow[] | null);
+      if (!row) {
+        return {
+          ok: false,
+          error: 'Email / username atau kata sandi tidak sesuai.',
+        };
       }
 
-      return { ok: true, needsEmailConfirm: true };
+      const hydrated = await hydrateFromSimRow(row);
+      return { ok: true, role: hydrated.role };
     },
-    [hydrateFromAuthUser]
+    [hydrateFromSimRow]
   );
 
-  const logout = useCallback(async () => {
-    await supabase.auth.signOut();
+  const registerAccount = useCallback(
+    async (input: SignUpInput): Promise<{ ok: boolean; error?: string }> => {
+      const normalizedIdentifier = input.identifier.trim().toLowerCase();
+      const { data, error } = await supabase.rpc('sim_register', {
+        p_identifier: normalizedIdentifier,
+        p_password: input.password,
+        p_full_name: input.fullName.trim(),
+        p_nik: input.nik || null,
+        p_phone: input.phone || null,
+        p_balance: input.balance,
+      });
+
+      if (error) {
+        const msg = error.message?.toLowerCase() || '';
+        if (error.code === '23505' || msg.includes('duplicate') || msg.includes('unique')) {
+          return {
+            ok: false,
+            error: 'Email atau username tersebut sudah terdaftar. Silakan masuk atau gunakan akun lain.',
+          };
+        }
+        return { ok: false, error: error.message || 'Gagal mendaftarkan akun.' };
+      }
+
+      const row = extractRpcRow<SimAccountRow>(data as SimAccountRow | SimAccountRow[] | null);
+      if (!row) {
+        return { ok: false, error: 'Gagal membuat akun simulasi.' };
+      }
+
+      await hydrateFromSimRow(row, {
+        nik: input.nik,
+        phone: input.phone,
+        productType: input.productType,
+        productName: input.productName,
+        number: input.accountNumber,
+      });
+      return { ok: true };
+    },
+    [hydrateFromSimRow]
+  );
+
+  const logout = useCallback(() => {
+    try {
+      window.localStorage.removeItem(SIM_ACCOUNT_ID_KEY);
+    } catch {
+      // ignore
+    }
     setAccountRaw(null);
     setTransactions([]);
     setSessionEnded(true);
   }, []);
 
-  const logoutAdmin = useCallback(async () => {
-    await supabase.auth.signOut();
+  const logoutAdmin = useCallback(() => {
+    try {
+      window.localStorage.removeItem(SIM_ACCOUNT_ID_KEY);
+    } catch {
+      // ignore
+    }
     setAccountRaw(null);
     setTransactions([]);
     setSessionEnded(false);
@@ -406,31 +423,50 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
       const updated: Account = { ...account, ...data };
       setAccountRaw(updated);
       if (updated.profileId && data.name) {
-        void syncProfileName(updated.profileId, data.name);
+        void supabase.rpc('sim_update_profile', {
+          p_id: updated.profileId,
+          p_full_name: data.name.trim(),
+          p_new_password: null,
+        });
       }
-      void supabase.auth.updateUser({
-        data: {
-          full_name: updated.name,
-          nik: updated.nik,
-          phone: updated.phone,
-          birth_date: updated.birthDate,
-          occupation: updated.occupation,
-          address: updated.address,
-        },
-      });
     },
     [account]
   );
 
-  const updatePassword = useCallback(
-    async (newPassword: string): Promise<{ ok: boolean; error?: string }> => {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) {
-        return { ok: false, error: error.message };
+  const updateProfileAndPassword = useCallback(
+    async (params: {
+      fullName: string;
+      newPassword?: string;
+      extra?: Partial<Account>;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!account?.profileId) {
+        return { ok: false, error: 'Sesi akun tidak ditemukan.' };
       }
+      const trimmedName = params.fullName.trim();
+      const { data, error } = await supabase.rpc('sim_update_profile', {
+        p_id: account.profileId,
+        p_full_name: trimmedName,
+        p_new_password:
+          params.newPassword && params.newPassword.length > 0 ? params.newPassword : null,
+      });
+
+      if (error) {
+        return { ok: false, error: error.message || 'Gagal memperbarui profil.' };
+      }
+
+      const row = extractRpcRow<SimAccountRow>(data as SimAccountRow | SimAccountRow[] | null);
+      setAccountRaw((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...params.extra,
+              name: row?.full_name || trimmedName || prev.name,
+            }
+          : prev
+      );
       return { ok: true };
     },
-    []
+    [account]
   );
 
   const addTransaction = useCallback(
@@ -446,18 +482,21 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
       setAccountRaw({ ...account, balance: nextBalance });
 
       if (account.profileId) {
-        insertTransactionRecord({
+        void supabase.rpc('sim_update_balance', {
+          p_id: account.profileId,
+          p_balance: nextBalance,
+        });
+        void insertTransactionRecord({
           userId: account.profileId,
           type: t.type,
           title: t.title,
           amount: t.amount,
         });
-        syncProfileBalance(account.profileId, nextBalance);
       }
 
       return true;
     },
-    [account, setAccountRaw, setTransactions, showToast]
+    [account, showToast]
   );
 
   const refreshCreditApplications = useCallback(async () => {
@@ -591,14 +630,7 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, synced: false, error: msg };
       }
 
-      let profileId = account?.profileId ?? null;
-
-      if (!profileId) {
-        const { data: userData } = await supabase.auth.getUser();
-        if (userData.user) {
-          profileId = userData.user.id;
-        }
-      }
+      const profileId = account?.profileId ?? null;
 
       const nowIso = new Date().toISOString();
 
@@ -626,6 +658,15 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
           insertResult = await supabase
             .from('credit_applications')
             .insert(basePayload)
+            .select()
+            .single();
+        }
+
+        // Retry with user_id null if remote credit_applications FK still references legacy profiles table
+        if (insertResult.error && insertResult.error.code === '23503') {
+          insertResult = await supabase
+            .from('credit_applications')
+            .insert({ ...basePayload, user_id: null, due_day: input.due_day })
             .select()
             .single();
         }
@@ -738,18 +779,17 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
         if (decision === 'approved') {
           const targetUserId = target.user_id;
           if (targetUserId) {
-            const { data: prof } = await supabase
-              .from('profiles')
-              .select('id, balance')
-              .eq('id', targetUserId)
-              .maybeSingle();
+            const { data: simData } = await supabase.rpc('sim_get_account', { p_id: targetUserId });
+            const simAcc = extractRpcRow<SimAccountRow>(
+              simData as SimAccountRow | SimAccountRow[] | null
+            );
 
-            if (prof) {
-              const newBal = Number(prof.balance || 0) + Number(target.loan_amount);
-              await supabase
-                .from('profiles')
-                .update({ balance: newBal })
-                .eq('id', targetUserId);
+            if (simAcc) {
+              const newBal = Number(simAcc.balance || 0) + Number(target.loan_amount);
+              await supabase.rpc('sim_update_balance', {
+                p_id: targetUserId,
+                p_balance: newBal,
+              });
             }
 
             await insertTransactionRecord({
@@ -960,9 +1000,9 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
         account,
         authLoading,
         updateAccount,
-        updatePassword,
-        signInWithEmail,
-        signUpWithEmail,
+        updateProfileAndPassword,
+        signInWithIdentifier,
+        registerAccount,
         adminUser,
         logoutAdmin,
         balanceVisible,
@@ -993,6 +1033,11 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
         logout,
         resumeSession: () => setSessionEnded(false),
         resetForNewAccount: () => {
+          try {
+            window.localStorage.removeItem(SIM_ACCOUNT_ID_KEY);
+          } catch {
+            // ignore
+          }
           setAccountRaw(null);
           setTransactions([]);
           setCreditApplication(null);

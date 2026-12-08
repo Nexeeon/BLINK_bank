@@ -20,8 +20,8 @@ interface SessionEndedScreenProps {
 }
 
 export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEndedScreenProps) {
-  const { signInWithEmail, showToast } = useBank();
-  const [emailInput, setEmailInput] = useState('');
+  const { signInWithIdentifier, showToast } = useBank();
+  const [identifierInput, setIdentifierInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -31,18 +31,18 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
     e.preventDefault();
     setError(null);
 
-    const normalizedEmail = emailInput.trim().toLowerCase();
-    if (!normalizedEmail || !passwordInput) {
-      setError('Masukkan email dan kata sandi terlebih dahulu.');
+    const normalizedIdentifier = identifierInput.trim().toLowerCase();
+    if (!normalizedIdentifier || !passwordInput) {
+      setError('Masukkan email atau username dan kata sandi terlebih dahulu.');
       return;
     }
 
     setLoading(true);
-    const res = await signInWithEmail(normalizedEmail, passwordInput);
+    const res = await signInWithIdentifier(normalizedIdentifier, passwordInput);
     setLoading(false);
 
     if (!res.ok) {
-      setError(res.error || 'Email atau kata sandi tidak sesuai.');
+      setError(res.error || 'Email / username atau kata sandi tidak sesuai.');
       return;
     }
 
@@ -90,17 +90,17 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
             <div>
               <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
                 <User className="w-3.5 h-3.5 text-primary-600" />
-                Email Terdaftar
+                Email / Username
               </label>
               <input
-                type="email"
+                type="text"
                 required
                 className="input-field mt-1.5"
-                placeholder="cth. budi@email.com"
-                value={emailInput}
+                placeholder="cth. analis1 atau budi@email.com"
+                value={identifierInput}
                 disabled={loading}
                 onChange={(e) => {
-                  setEmailInput(e.target.value);
+                  setIdentifierInput(e.target.value);
                   setError(null);
                 }}
               />
