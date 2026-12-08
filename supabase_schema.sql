@@ -5,15 +5,38 @@
 
 create extension if not exists "pgcrypto";
 
--- 1. Tabel profiles (Users / Nasabah & Admin)
+-- 1. Tabel profiles (Users / Nasabah & Admin, terhubung ke auth.users)
 create table if not exists public.profiles (
-  id uuid primary key default gen_random_uuid(),
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text unique not null,
   full_name text not null,
   account_number text unique,
-  role text not null default 'nasabah' check (role in ('nasabah', 'admin')),
-  balance numeric not null default 0,
+  role text not null default 'nasabah' check (role in ('nasabah', 'admin', 'analis1', 'analis2')),
+  balance bigint not null default 1000000,
   created_at timestamptz not null default now()
 );
+
+-- Additive migration safe untuk tabel public.profiles yang sudah ada
+alter table public.profiles add column if not exists email text;
+alter table public.profiles add column if not exists full_name text;
+alter table public.profiles add column if not exists account_number text;
+alter table public.profiles add column if not exists role text not null default 'nasabah';
+alter table public.profiles add column if not exists balance bigint not null default 1000000;
+alter table public.profiles add column if not exists created_at timestamptz not null default now();
+alter table public.profiles alter column balance set default 1000000;
+
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles
+  add constraint profiles_role_check
+  check (role in ('nasabah', 'admin', 'analis1', 'analis2'));
+
+create unique index if not exists profiles_email_unique_idx
+  on public.profiles (lower(email))
+  where email is not null;
+
+create unique index if not exists profiles_account_number_unique_idx
+  on public.profiles (account_number)
+  where account_number is not null;
 
 -- 2. Tabel credit_applications (Pengajuan Kredit Nasabah)
 create table if not exists public.credit_applications (
@@ -250,7 +273,7 @@ begin
 end;
 $$;
 
--- 8. Row Level Security (RLS) Policy (Permissive untuk simulasi/development)
+-- 8. Row Level Security (RLS) Policy
 alter table public.profiles enable row level security;
 alter table public.credit_applications enable row level security;
 alter table public.transactions enable row level security;
@@ -259,8 +282,25 @@ alter table public.credit_bills enable row level security;
 alter table public.audit_logs enable row level security;
 
 drop policy if exists "Allow all access on profiles" on public.profiles;
-create policy "Allow all access on profiles"
-  on public.profiles for all using (true) with check (true);
+drop policy if exists "profiles_select_own" on public.profiles;
+drop policy if exists "profiles_insert_own" on public.profiles;
+drop policy if exists "profiles_update_own" on public.profiles;
+
+create policy "profiles_select_own"
+  on public.profiles for select
+  to authenticated
+  using (auth.uid() = id);
+
+create policy "profiles_insert_own"
+  on public.profiles for insert
+  to authenticated
+  with check (auth.uid() = id);
+
+create policy "profiles_update_own"
+  on public.profiles for update
+  to authenticated
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
 
 drop policy if exists "Allow all access on credit_applications" on public.credit_applications;
 create policy "Allow all access on credit_applications"
@@ -282,10 +322,6 @@ drop policy if exists "Allow all access on audit_logs" on public.audit_logs;
 create policy "Allow all access on audit_logs"
   on public.audit_logs for all using (true) with check (true);
 
--- 9. Seed Data Default (1 Akun Nasabah & 2 Akun Admin Analis)
-insert into public.profiles (id, full_name, account_number, role, balance)
-values
-  ('11111111-1111-4111-8111-111111111111', 'Budi Santoso', '8800123456', 'nasabah', 2500000),
-  ('22222222-2222-4222-8222-222222222222', 'Analis Kredit 1', 'analis1', 'admin', 0),
-  ('33333333-3333-4333-8333-333333333333', 'Analis Kredit 2', 'analis2', 'admin', 0)
-on conflict (account_number) do nothing;
+-- 9. Akun Nasabah dibuat lewat Supabase Auth (signUp).
+-- Untuk menetapkan role Analis Kredit setelah user dibuat di Supabase Auth, jalankan:
+-- update public.profiles set role = 'admin' where lower(email) in ('analis1@blinkbank.id', 'analis2@blinkbank.id');

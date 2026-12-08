@@ -11,17 +11,19 @@ interface LoginModalProps {
 }
 
 export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalProps) {
-  const { account, loginAdmin, resumeSession, showToast } = useBank();
-  const [username, setUsername] = useState('');
+  const { account, signInWithEmail, showToast } = useBank();
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const resetForm = () => {
-    setUsername('');
+    setIdentifier('');
     setPassword('');
     setError(null);
     setShowPassword(false);
+    setLoading(false);
   };
 
   const handleClose = () => {
@@ -29,43 +31,28 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    const trimmedUser = username.trim();
-    if (!trimmedUser || !password) {
-      setError('Masukkan Username / ID dan Sandi terlebih dahulu.');
+    const normalizedIdentifier = identifier.trim().toLowerCase();
+    if (!normalizedIdentifier || !password) {
+      setError('Masukkan email dan kata sandi terlebih dahulu.');
       return;
     }
 
-    // 1. Check dedicated Admin accounts (analis1 / analis2)
-    const admin = loginAdmin(trimmedUser, password);
-    if (admin) {
-      showToast(`Login berhasil! Selamat datang, ${admin.displayName}.`);
-      resetForm();
-      onClose();
+    setLoading(true);
+    const res = await signInWithEmail(normalizedIdentifier, password);
+    setLoading(false);
+
+    if (!res.ok) {
+      setError(res.error || 'Email atau kata sandi tidak sesuai. Silakan coba lagi.');
       return;
     }
 
-    // 2. Check existing Nasabah account in localStorage
-    if (account) {
-      const validPin = account.pin || '123456';
-      const matchesUser =
-        trimmedUser.toLowerCase() === account.name.trim().toLowerCase() ||
-        trimmedUser === account.number ||
-        trimmedUser.toLowerCase() === (account.email || '').trim().toLowerCase();
-
-      if (matchesUser && password === validPin) {
-        resumeSession();
-        showToast(`Selamat datang kembali, ${account.name.split(' ')[0]}!`);
-        resetForm();
-        onClose();
-        return;
-      }
-    }
-
-    setError('Username / ID atau kata sandi tidak sesuai. Silakan coba lagi.');
+    showToast('Login berhasil! Selamat datang di BLINK.');
+    resetForm();
+    onClose();
   };
 
   return (
@@ -78,22 +65,23 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
           Smart Banking, Happy Living
         </p>
         <p className="mt-1.5 text-sm text-inkSoft">
-          Masuk menggunakan akun Nasabah atau akun Analis Kredit BLINK.
+          Masuk dengan email dan kata sandi akun BLINK kamu dari perangkat mana saja.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-5 text-left space-y-3.5">
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-primary-600" />
-              Username / ID / No. Rekening
+              Email Terdaftar
             </label>
             <input
-              type="text"
+              type="email"
               className="input-field mt-1.5"
-              placeholder="cth. analis1 atau Nama / No. Rekening"
-              value={username}
+              placeholder="cth. budi@email.com"
+              value={identifier}
+              disabled={loading}
               onChange={(e) => {
-                setUsername(e.target.value);
+                setIdentifier(e.target.value);
                 setError(null);
               }}
               autoFocus
@@ -103,14 +91,15 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5 text-primary-600" />
-              Sandi / PIN
+              Kata Sandi
             </label>
             <div className="relative mt-1.5">
               <input
                 type={showPassword ? 'text' : 'password'}
                 className="input-field !pr-11"
-                placeholder="Masukkan sandi / PIN"
+                placeholder="Masukkan kata sandi"
                 value={password}
+                disabled={loading}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   setError(null);
@@ -134,9 +123,9 @@ export default function LoginModal({ open, onClose, onOpenSavings }: LoginModalP
             </div>
           )}
 
-          <button type="submit" className="btn-primary w-full !py-3">
+          <button type="submit" disabled={loading} className="btn-primary w-full !py-3 disabled:opacity-50">
             <LogIn className="w-4 h-4" />
-            Masuk Sekarang
+            {loading ? 'Memproses...' : 'Masuk Sekarang'}
           </button>
         </form>
 

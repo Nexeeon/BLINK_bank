@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import jsQR from 'jsqr';
 import {
   Send,
   QrCode,
@@ -56,6 +57,53 @@ const defaultMerchants = [
   'Kedai Kopi Senja',
 ];
 
+type TransferMethod = 'bifast' | 'realtime';
+
+const TRANSFER_METHODS: {
+  key: TransferMethod;
+  label: string;
+  fee: number;
+  desc: string;
+}[] = [
+  {
+    key: 'bifast',
+    label: 'BI-FAST',
+    fee: 2500,
+    desc: 'Transfer cepat 24/7 hemat biaya',
+  },
+  {
+    key: 'realtime',
+    label: 'Realtime Online',
+    fee: 6500,
+    desc: 'Transfer instan jaringan ATM Bersama/Prima',
+  },
+];
+
+function parseQrisPayload(raw: string): { merchant?: string; amount?: number } {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  // Parse EMVCo TLV format (QRIS standard starts with 000201)
+  if (trimmed.startsWith('0002')) {
+    let idx = 0;
+    let merchant: string | undefined;
+    let amount: number | undefined;
+    while (idx + 4 <= trimmed.length) {
+      const tag = trimmed.slice(idx, idx + 2);
+      const len = parseInt(trimmed.slice(idx + 2, idx + 4), 10);
+      if (Number.isNaN(len) || len < 0 || idx + 4 + len > trimmed.length) break;
+      const val = trimmed.slice(idx + 4, idx + 4 + len);
+      if (tag === '59' && val.trim()) merchant = val.trim();
+      if (tag === '54') {
+        const parsedAmt = Math.round(parseFloat(val));
+        if (!Number.isNaN(parsedAmt) && parsedAmt >= 1000) amount = parsedAmt;
+      }
+      idx += 4 + len;
+    }
+    if (merchant || amount) return { merchant, amount };
+  }
+  return {};
+}
+
 export default function ServicesPage() {
   const { account, addTransaction, transactions, showToast } = useBank();
   const [tab, setTab] = useState<ServiceKey>('transfer');
@@ -68,9 +116,16 @@ export default function ServicesPage() {
 
   // ================= TRANSFER =================
   const [trBank, setTrBank] = useState(banks[0]);
+  const [trMethod, setTrMethod] = useState<TransferMethod>('bifast');
   const [trAccount, setTrAccount] = useState('');
   const [trName, setTrName] = useState('Budi Santoso');
   const [trAmount, setTrAmount] = useState('');
+
+  const selectedTransferMethod =
+    TRANSFER_METHODS.find((m) => m.key === trMethod) ?? TRANSFER_METHODS[0];
+  const trAdminFee = selectedTransferMethod.fee;
+  const trNominal = parseRupiah(trAmount);
+  const trTotalDebit = trNominal + trAdminFee;
 
   // ================= QRIS =================
   type QrisStage = 'scanner' | 'confirm';
@@ -86,32 +141,113 @@ export default function ServicesPage() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // ================= BILL =================
-  const [billId, setBillId] = useState('listrik');
-  const [billNo, setBillNo] = useState('');
-  const [billAmount, setBillAmount] = useState('');
-
-  // ================= TOPUP =================
-  const [wallet, setWallet] = useState(wallets[0]);
-  const [walletPhone, setWalletPhone] = useState('');
-  const [walletAmount, setWalletAmount] = useState('');
-
-  // Stop camera on unmount or tab switch
-  useEffect(() => {
-    return () => {
-      stopCamera();
-    };
-  }, [tab]);
-
-  const stopCamera = () => {
+  const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
     setIsCameraActive(false);
-  };
+  }, []);
+
+  // Stop camera on unmount, tab switch, or page hidden
+  useEffect(() => {
+    if (tab !== 'qris') {
+      stopCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+  }, [tab, stopCamera]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopCamera();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [stopCamera]);
+
+  const applyScannedQris = useCallback(
+    (rawData: string, toastMsg: string) => {
+      const parsed = parseQrisPayload(rawData);
+      if (parsed.merchant) {
+        setQrMerchant(parsed.merchant);
+      }
+      if (parsed.amount) {
+        setQrAmount(String(parsed.amount));
+      }
+      stopCamera();
+      setIsProcessingScan(false);
+      setQrisStage('confirm');
+      showToast(toastMsg);
+    },
+    [stopCamera, showToast]
+  );
+
+  // Attach MediaStream once <video> is mounted and continuously decode QR frames
+  useEffect(() => {
+    if (!isCameraActive || qrisStage !== 'scanner' || tab !== 'qris') return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (!video || !stream) return;
+
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    video.play().catch(() => {});
+
+    let cancelled = false;
+
+    const scanFrame = () => {
+      if (cancelled) return;
+      if (video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA && video.videoWidth > 0 && video.videoHeight > 0) {
+        if (!canvasRef.current) {
+          canvasRef.current = document.createElement('canvas');
+        }
+        const canvas = canvasRef.current;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: 'dontInvert',
+          });
+          if (code && code.data) {
+            applyScannedQris(code.data, 'QR berhasil dipindai! Masukkan nominal pembayaran.');
+            return;
+          }
+        }
+      }
+      rafRef.current = requestAnimationFrame(scanFrame);
+    };
+
+    rafRef.current = requestAnimationFrame(scanFrame);
+
+    return () => {
+      cancelled = true;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [isCameraActive, qrisStage, tab, applyScannedQris]);
 
   const startCamera = async () => {
     setCameraError(null);
@@ -124,49 +260,86 @@ export default function ServicesPage() {
         video: { facingMode: 'environment' },
       });
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
-      }
       setIsCameraActive(true);
       showToast('Kamera aktif! Arahkan ke QRIS.');
     } catch (err: unknown) {
       console.warn('Camera access issue:', err);
       setIsCameraActive(false);
-      setCameraError('Kamera tidak dapat diakses atau diblokir. Gunakan mode simulasi atau unggah gambar.');
+      setCameraError(
+        'Izin kamera ditolak atau perangkat kamera tidak tersedia. Unggah gambar QR atau gunakan Simulasi Scan QR.'
+      );
     }
   };
 
   const handleSimulateCapture = () => {
+    setCameraError(null);
     setIsProcessingScan(true);
-    showToast('Memindai QR...');
+    showToast('Mensimulasikan scan QR...');
     setTimeout(() => {
       stopCamera();
       setIsProcessingScan(false);
       setQrisStage('confirm');
       showToast('QR berhasil dipindai! Masukkan nominal pembayaran.');
-    }, 900);
+    }, 500);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     stopCamera();
+    setCameraError(null);
+    if (uploadedImage) {
+      URL.revokeObjectURL(uploadedImage);
+    }
     const objectUrl = URL.createObjectURL(file);
     setUploadedImage(objectUrl);
     setIsProcessingScan(true);
-    showToast('Memproses gambar QR...');
+    showToast('Membaca kode QR dari gambar...');
 
-    setTimeout(() => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = canvasRef.current || document.createElement('canvas');
+        canvasRef.current = canvas;
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx || canvas.width === 0 || canvas.height === 0) {
+          throw new Error('Canvas tidak tersedia');
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imageData.data, imageData.width, imageData.height, {
+          inversionAttempts: 'attemptBoth',
+        });
+        if (code && code.data) {
+          applyScannedQris(code.data, 'QR terdeteksi! Masukkan nominal pembayaran.');
+        } else {
+          setIsProcessingScan(false);
+          setCameraError('Kode QR tidak terbaca pada gambar tersebut. Coba gambar lain atau gunakan Simulasi Scan QR.');
+          showToast('Kode QR tidak ditemukan pada gambar.');
+        }
+      } catch {
+        setIsProcessingScan(false);
+        setCameraError('Gagal memproses gambar QR. Silakan coba lagi.');
+        showToast('Gagal memproses gambar QR.');
+      }
+    };
+    img.onerror = () => {
       setIsProcessingScan(false);
-      setQrisStage('confirm');
-      showToast('QR terdeteksi! Masukkan nominal pembayaran.');
-    }, 1000);
+      setCameraError('File gambar tidak dapat dibuka.');
+      showToast('File gambar tidak valid.');
+    };
+    img.src = objectUrl;
   };
 
   const resetQris = () => {
     stopCamera();
+    if (uploadedImage) {
+      URL.revokeObjectURL(uploadedImage);
+    }
     setUploadedImage(null);
     setCameraError(null);
     setIsProcessingScan(false);
@@ -174,6 +347,16 @@ export default function ServicesPage() {
     setQrItemName('Pembelian Barang');
     setQrisStage('scanner');
   };
+
+  // ================= BILL =================
+  const [billId, setBillId] = useState('listrik');
+  const [billNo, setBillNo] = useState('');
+  const [billAmount, setBillAmount] = useState('');
+
+  // ================= TOPUP =================
+  const [wallet, setWallet] = useState(wallets[0]);
+  const [walletPhone, setWalletPhone] = useState('');
+  const [walletAmount, setWalletAmount] = useState('');
 
   if (!account) {
     return (
@@ -203,8 +386,9 @@ export default function ServicesPage() {
       showToast('Masukkan nominal transfer.');
       return;
     }
-    if (amount > account.balance) {
-      showToast('Saldo tidak mencukupi untuk transfer ini.');
+    const totalDebit = amount + trAdminFee;
+    if (totalDebit > account.balance) {
+      showToast('Saldo tidak mencukupi untuk nominal transfer dan biaya admin.');
       return;
     }
 
@@ -212,10 +396,12 @@ export default function ServicesPage() {
     setPendingTx({
       type: 'transfer',
       title: isCheeko ? 'Transfer Antarbank - Bank Cheeko' : `Transfer ke ${trBank}`,
-      serviceLabel: isCheeko ? 'Transfer ke Bank Cheeko' : `Transfer ke ${trBank}`,
+      serviceLabel: `${isCheeko ? 'Transfer ke Bank Cheeko' : `Transfer ke ${trBank}`} (${selectedTransferMethod.label})`,
       destination: `${trName || 'Penerima'} • Rek. ${trAccount}`,
       amount,
-      rawDetail: `${trName || 'Penerima'} • Rek. ${trAccount}`,
+      adminFee: trAdminFee,
+      totalDebit,
+      rawDetail: `${trName || 'Penerima'} • Rek. ${trAccount} • ${selectedTransferMethod.label}`,
     });
     setIsPinModalOpen(true);
   };
@@ -299,12 +485,15 @@ export default function ServicesPage() {
   const handlePinSuccess = () => {
     if (!pendingTx) return;
 
-    // Deduct balance and add transaction to history
+    const adminFee = pendingTx.adminFee ?? 0;
+    const totalDebit = pendingTx.totalDebit ?? pendingTx.amount + adminFee;
+
+    // Deduct balance (nominal + adminFee) and add transaction to history
     const ok = addTransaction({
       type: pendingTx.type,
       title: pendingTx.title,
       detail: pendingTx.rawDetail,
-      amount: -pendingTx.amount,
+      amount: -totalDebit,
     });
 
     if (ok) {
@@ -320,6 +509,8 @@ export default function ServicesPage() {
         serviceLabel: pendingTx.serviceLabel,
         destination: pendingTx.destination,
         amount: pendingTx.amount,
+        adminFee,
+        totalDebit,
         timestamp: Date.now(),
         sourceName: account.name || 'Nasabah BLINK',
         sourceNumber: account.number || '0000000000',
@@ -348,6 +539,7 @@ export default function ServicesPage() {
     <div className="relative mt-1.5">
       <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-bold text-primary-600">Rp</span>
       <input
+        type="text"
         className="input-field !pl-10 font-bold tabular-nums"
         placeholder="0"
         inputMode="numeric"
@@ -428,8 +620,8 @@ export default function ServicesPage() {
                 <Send className="w-4 h-4 text-primary-600" />
                 Simulasi Transfer Antarbank
               </h3>
-              <span className="text-[11px] text-inkSoft font-bold bg-primary-50 px-2.5 py-1 rounded-full border border-primary-100">
-                Bebas Biaya Transfer
+              <span className="text-[11px] text-primary-700 font-bold bg-primary-50 px-2.5 py-1 rounded-full border border-primary-100 tabular-nums">
+                Admin {formatRupiah(trAdminFee)}
               </span>
             </div>
 
@@ -501,6 +693,41 @@ export default function ServicesPage() {
             </div>
 
             <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Metode Transfer</label>
+              <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {TRANSFER_METHODS.map((m) => {
+                  const selected = trMethod === m.key;
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => setTrMethod(m.key)}
+                      className={`rounded-2xl p-3.5 text-left border transition-all duration-200 ${
+                        selected
+                          ? 'bg-gradient-to-br from-primary-600 to-pinky-500 text-white border-transparent shadow-soft'
+                          : 'bg-primary-50/70 border-primary-100 text-ink hover:border-primary-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold">{m.label}</span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold tabular-nums ${
+                            selected ? 'bg-white/20 text-white' : 'bg-white text-primary-700 border border-primary-100'
+                          }`}
+                        >
+                          {formatRupiah(m.fee)}
+                        </span>
+                      </div>
+                      <p className={`mt-1 text-[11px] leading-snug ${selected ? 'text-white/90' : 'text-inkSoft'}`}>
+                        {m.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
               <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Nominal Transfer</label>
               {amountInput(trAmount, setTrAmount)}
               <div className="mt-2 flex gap-2 flex-wrap">
@@ -515,15 +742,30 @@ export default function ServicesPage() {
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-xs text-inkSoft flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                Gratis biaya transfer. Memerlukan verifikasi Sandi/PIN transaksi.
+            </div>
+
+            <div className="rounded-2xl bg-gradient-to-r from-primary-50/80 to-pinky-50/80 border border-primary-100 p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-inkSoft">Nominal Transfer</span>
+                <span className="font-bold text-ink tabular-nums">{formatRupiah(trNominal)}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-inkSoft">Biaya Admin ({selectedTransferMethod.label})</span>
+                <span className="font-bold text-primary-700 tabular-nums">{formatRupiah(trAdminFee)}</span>
+              </div>
+              <div className="flex items-center justify-between pt-1.5 border-t border-primary-200/60">
+                <span className="font-extrabold text-ink">Total Debit</span>
+                <span className="font-extrabold text-primary-700 tabular-nums">{formatRupiah(trTotalDebit)}</span>
+              </div>
+              <p className="pt-1 text-[11px] text-inkSoft flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                Saldo dipotong sesuai total debit ({selectedTransferMethod.label}).
               </p>
             </div>
 
             <button
               onClick={requestTransfer}
-              disabled={!trAccount || parseRupiah(trAmount) <= 0}
+              disabled={!trAccount || trNominal <= 0 || trTotalDebit > account.balance}
               className="btn-primary w-full disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
             >
               Kirim ke {trBank} Sekarang
@@ -648,15 +890,18 @@ export default function ServicesPage() {
                     </button>
                   </div>
 
-                  {/* Primary Trigger / Quick Simulate Action */}
-                  <button
-                    onClick={handleSimulateCapture}
-                    disabled={isProcessingScan}
-                    className="btn-primary w-full !py-3"
-                  >
-                    <ScanLine className="w-4 h-4" />
-                    {isCameraActive ? 'Tangkap & Deteksi QR' : 'Simulasi Scan Sekarang'}
-                  </button>
+                  {/* Subtle Secondary Simulate Action */}
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={handleSimulateCapture}
+                      disabled={isProcessingScan}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-primary-200/80 bg-primary-50/70 px-4 py-1.5 text-xs font-semibold text-primary-700 hover:bg-primary-100/80 transition-colors disabled:opacity-50"
+                    >
+                      <ScanLine className="w-3.5 h-3.5" />
+                      Simulasi Scan QR
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -961,13 +1206,12 @@ export default function ServicesPage() {
         )}
       </div>
 
-      {/* ================= TRANSACTION PIN MODAL ================= */}
+      {/* ================= TRANSACTION CONFIRMATION MODAL ================= */}
       <TransactionPinModal
         open={isPinModalOpen}
         onClose={() => setIsPinModalOpen(false)}
         onSuccess={handlePinSuccess}
         pendingTx={pendingTx}
-        customerPin={account.pin || '123456'}
       />
 
       {/* ================= TRANSACTION RECEIPT MODAL (DANA STYLE) ================= */}

@@ -1,15 +1,20 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { useLocalStorage } from '@/lib/useLocalStorage';
 import { formatRupiah } from '@/lib/format';
 import {
   supabase,
-  ensureCustomerProfile,
+  fetchOrCreateAuthProfile,
+  fetchUserTransactions,
   syncProfileBalance,
   syncProfileName,
   insertTransactionRecord,
   fetchServerDateJakarta,
+  isAdminRole,
   type CreditApplicationRecord,
   type CreditStatus,
+  type ProfileRecord,
+  type UserRole,
 } from '@/lib/supabase';
 import {
   computeFirstBillingCycle,
@@ -42,27 +47,66 @@ export interface Account {
   birthDate?: string;
   occupation?: string;
   address?: string;
-  pin?: string;
   profileId?: string;
-  role?: 'nasabah' | 'admin';
+  role?: UserRole;
 }
 
 export interface AdminUser {
-  id: 'analis1' | 'analis2';
+  id: string;
   displayName: string;
   role: 'admin';
 }
 
-export const ADMIN_CREDENTIALS: Record<string, { password: string; user: AdminUser }> = {
-  analis1: {
-    password: '123',
-    user: { id: 'analis1', displayName: 'Analis Kredit 1', role: 'admin' },
-  },
-  analis2: {
-    password: '123',
-    user: { id: 'analis2', displayName: 'Analis Kredit 2', role: 'admin' },
-  },
-};
+function deterministicAccountNumber(userId: string): string {
+  const digits = userId.replace(/\D/g, '');
+  if (digits.length >= 9) return '8' + digits.slice(0, 9);
+  let hash = 0;
+  for (let i = 0; i < userId.length; i++) {
+    hash = (hash * 31 + userId.charCodeAt(i)) % 1000000000;
+  }
+  return '8' + String(Math.abs(hash)).padStart(9, '0');
+}
+
+function buildAccountFromSession(user: User, profile: ProfileRecord | null): Account {
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  const email = profile?.email || user.email || '';
+  const name =
+    profile?.full_name ||
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    email.split('@')[0] ||
+    'Nasabah BLINK';
+  const productType = meta.product_type === 'puresave' ? 'puresave' : 'savers';
+  const productName =
+    typeof meta.product_name === 'string' && meta.product_name
+      ? meta.product_name
+      : productType === 'puresave'
+      ? 'BLINK PureSave'
+      : 'BLINK Savers';
+  const number =
+    profile?.account_number ||
+    (typeof meta.account_number === 'string' && meta.account_number) ||
+    deterministicAccountNumber(user.id);
+
+  return {
+    name,
+    nik: typeof meta.nik === 'string' ? meta.nik : '',
+    phone: typeof meta.phone === 'string' ? meta.phone : '',
+    email,
+    number,
+    balance: profile ? Number(profile.balance) : Number(meta.initial_balance ?? 1000000),
+    productType,
+    productName,
+    birthDate: typeof meta.birth_date === 'string' ? meta.birth_date : '2001-08-17',
+    occupation:
+      typeof meta.occupation === 'string' ? meta.occupation : 'Wirausaha / Pelaku UMKM',
+    address:
+      typeof meta.address === 'string'
+        ? meta.address
+        : 'Jl. Melati Pastel No. 28, Menteng, Jakarta Pusat',
+    profileId: user.id,
+    role: profile?.role || 'nasabah',
+  };
+}
 
 export interface Transaction {
   id: string;
@@ -85,13 +129,32 @@ export interface CreditApplicationInput {
   credit_type?: string;
 }
 
+export interface SignUpInput {
+  email: string;
+  password: string;
+  fullName: string;
+  nik: string;
+  phone: string;
+  balance: number;
+  productType: 'savers' | 'puresave';
+  productName: string;
+  accountNumber: string;
+}
+
 interface BankState {
   account: Account | null;
-  setAccount: (a: Account | null) => void;
+  authLoading: boolean;
   updateAccount: (data: Partial<Account>) => void;
+  updatePassword: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  signInWithEmail: (
+    identifier: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  signUpWithEmail: (
+    input: SignUpInput
+  ) => Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }>;
   adminUser: AdminUser | null;
-  loginAdmin: (username: string, password: string) => AdminUser | null;
-  logoutAdmin: () => void;
+  logoutAdmin: () => Promise<void>;
   balanceVisible: boolean;
   setBalanceVisible: (v: boolean) => void;
   transactions: Transaction[];
@@ -127,7 +190,7 @@ interface BankState {
   showToast: (msg: string) => void;
   formattedBalance: string;
   sessionEnded: boolean;
-  logout: () => void;
+  logout: () => Promise<void>;
   resumeSession: () => void;
   resetForNewAccount: () => void;
 }
@@ -135,29 +198,17 @@ interface BankState {
 const BankContext = createContext<BankState | null>(null);
 
 export function BankProvider({ children }: { children: React.ReactNode }) {
-  const [account, setAccountRaw] = useLocalStorage<Account | null>('blink-account', null);
-  const [adminUser, setAdminUser] = useLocalStorage<AdminUser | null>('blink-admin-session', null);
+  const [account, setAccountRaw] = useState<Account | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [balanceVisible, setBalanceVisible] = useLocalStorage<boolean>('blink-balance-visible', true);
-  const [transactions, setTransactions] = useLocalStorage<Transaction[]>('blink-transactions', []);
-  const [creditApplication, setCreditApplication] = useLocalStorage<BankState['creditApplication']>(
-    'blink-credit',
-    null
-  );
-  const [creditApplications, setCreditApplications] = useLocalStorage<CreditApplicationRecord[]>(
-    'blink-credit-applications',
-    []
-  );
-  const [creditAccounts, setCreditAccounts] = useLocalStorage<CreditAccountEntity[]>(
-    'blink-credit-accounts',
-    []
-  );
-  const [creditBills, setCreditBills] = useLocalStorage<CreditBillEntity[]>(
-    'blink-credit-bills',
-    []
-  );
-  const [auditLogs, setAuditLogs] = useLocalStorage<AuditLogEntity[]>('blink-audit-logs', []);
-  const [disbursedIds, setDisbursedIds] = useLocalStorage<string[]>('blink-disbursed-ids', []);
-  const [sessionEnded, setSessionEnded] = useLocalStorage<boolean>('blink-session-ended', false);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [creditApplication, setCreditApplication] = useState<BankState['creditApplication']>(null);
+  const [creditApplications, setCreditApplications] = useState<CreditApplicationRecord[]>([]);
+  const [creditAccounts, setCreditAccounts] = useState<CreditAccountEntity[]>([]);
+  const [creditBills, setCreditBills] = useState<CreditBillEntity[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntity[]>([]);
+  const [disbursedIds, setDisbursedIds] = useState<string[]>([]);
+  const [sessionEnded, setSessionEnded] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
   const [loadingCredits, setLoadingCredits] = useState(false);
   const [supabaseStatus, setSupabaseStatus] = useState<'idle' | 'connected' | 'offline'>('idle');
@@ -166,6 +217,15 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
   const [serverDateSource, setServerDateSource] = useState<
     'supabase_rpc' | 'server_http_header' | 'jakarta_clock_fallback'
   >('jakarta_clock_fallback');
+
+  const adminUser = useMemo<AdminUser | null>(() => {
+    if (!account || !isAdminRole(account.role)) return null;
+    return {
+      id: account.email || account.name || 'admin',
+      displayName: account.name || 'Analis Kredit',
+      role: 'admin',
+    };
+  }, [account]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -179,64 +239,166 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
     return res.todayIso;
   }, []);
 
-  const loginAdmin = useCallback(
-    (username: string, password: string): AdminUser | null => {
-      const normalized = username.trim().toLowerCase();
-      const entry = ADMIN_CREDENTIALS[normalized];
-      if (!entry || entry.password !== password) {
-        return null;
-      }
-      setAdminUser(entry.user);
-      setSessionEnded(false);
-      return entry.user;
-    },
-    [setAdminUser, setSessionEnded]
-  );
+  const hydrateFromAuthUser = useCallback(async (user: User): Promise<Account> => {
+    const meta = (user.user_metadata || {}) as Record<string, unknown>;
+    const email = (user.email || '').trim().toLowerCase();
+    const fallbackName =
+      (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+      email.split('@')[0] ||
+      'Nasabah BLINK';
+    const initialBalance =
+      typeof meta.initial_balance === 'number' ? meta.initial_balance : 1000000;
+    const accountNumber =
+      typeof meta.account_number === 'string' && meta.account_number
+        ? meta.account_number
+        : deterministicAccountNumber(user.id);
 
-  const logoutAdmin = useCallback(() => {
-    setAdminUser(null);
+    const profile = await fetchOrCreateAuthProfile({
+      userId: user.id,
+      email,
+      fullName: fallbackName,
+      accountNumber,
+      balance: initialBalance,
+    });
+
+    const hydrated = buildAccountFromSession(user, profile);
+    setAccountRaw(hydrated);
     setSessionEnded(false);
-  }, [setAdminUser, setSessionEnded]);
 
-  // Ensure existing localStorage account gets linked to Supabase profile
+    const txRows = await fetchUserTransactions(user.id);
+    setTransactions(
+      txRows.map((row) => ({
+        id: row.id,
+        type: (row.type as Transaction['type']) || 'transfer',
+        title: row.title,
+        detail: 'Tersinkronisasi Supabase',
+        amount: Number(row.amount),
+        timestamp: new Date(row.created_at).getTime() || Date.now(),
+      }))
+    );
+
+    return hydrated;
+  }, []);
+
+  // Remove any legacy localStorage credential/account keys & restore Supabase session
   useEffect(() => {
-    let cancelled = false;
-    if (!account || account.profileId) return;
+    try {
+      window.localStorage.removeItem('blink-account');
+      window.localStorage.removeItem('blink-admin-session');
+      window.localStorage.removeItem('blink-session-ended');
+    } catch {
+      // ignore storage errors
+    }
 
-    ensureCustomerProfile({
-      fullName: account.name,
-      accountNumber: account.number,
-      balance: account.balance,
-    }).then((profile) => {
-      if (!cancelled && profile) {
-        setAccountRaw((prev) => (prev ? { ...prev, profileId: profile.id } : prev));
+    let mounted = true;
+    supabase.auth
+      .getSession()
+      .then(async ({ data: { session } }) => {
+        if (!mounted) return;
+        if (session?.user) {
+          await hydrateFromAuthUser(session.user);
+        } else {
+          setAccountRaw(null);
+        }
+      })
+      .finally(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        setAccountRaw(null);
+        setTransactions([]);
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        void hydrateFromAuthUser(session.user);
       }
     });
 
     return () => {
-      cancelled = true;
+      mounted = false;
+      subscription.unsubscribe();
     };
-  }, [account, setAccountRaw]);
+  }, [hydrateFromAuthUser]);
 
-  const setAccount = useCallback(
-    (next: Account | null) => {
-      setAccountRaw(next);
-      if (next) {
-        ensureCustomerProfile({
-          fullName: next.name,
-          accountNumber: next.number,
-          balance: next.balance,
-        }).then((profile) => {
-          if (profile) {
-            setAccountRaw((prev) =>
-              prev && prev.number === next.number ? { ...prev, profileId: profile.id } : prev
-            );
-          }
-        });
+  const signInWithEmail = useCallback(
+    async (
+      identifier: string,
+      password: string
+    ): Promise<{ ok: boolean; error?: string; role?: UserRole }> => {
+      const normalizedEmail = identifier.trim().toLowerCase();
+      if (!normalizedEmail || !password) {
+        return { ok: false, error: 'Masukkan email dan kata sandi terlebih dahulu.' };
       }
+
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (error || !data.user) {
+        return {
+          ok: false,
+          error: error?.message || 'Email atau kata sandi tidak sesuai.',
+        };
+      }
+
+      const hydrated = await hydrateFromAuthUser(data.user);
+      return { ok: true, role: hydrated.role };
     },
-    [setAccountRaw]
+    [hydrateFromAuthUser]
   );
+
+  const signUpWithEmail = useCallback(
+    async (
+      input: SignUpInput
+    ): Promise<{ ok: boolean; error?: string; needsEmailConfirm?: boolean }> => {
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password: input.password,
+        options: {
+          data: {
+            full_name: input.fullName.trim(),
+            nik: input.nik,
+            phone: input.phone,
+            product_type: input.productType,
+            product_name: input.productName,
+            account_number: input.accountNumber,
+            initial_balance: input.balance,
+          },
+        },
+      });
+
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+
+      if (data.user && data.session) {
+        await hydrateFromAuthUser(data.user);
+        return { ok: true };
+      }
+
+      return { ok: true, needsEmailConfirm: true };
+    },
+    [hydrateFromAuthUser]
+  );
+
+  const logout = useCallback(async () => {
+    await supabase.auth.signOut();
+    setAccountRaw(null);
+    setTransactions([]);
+    setSessionEnded(true);
+  }, []);
+
+  const logoutAdmin = useCallback(async () => {
+    await supabase.auth.signOut();
+    setAccountRaw(null);
+    setTransactions([]);
+    setSessionEnded(false);
+  }, []);
 
   const updateAccount = useCallback(
     (data: Partial<Account>) => {
@@ -244,10 +406,31 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
       const updated: Account = { ...account, ...data };
       setAccountRaw(updated);
       if (updated.profileId && data.name) {
-        syncProfileName(updated.profileId, data.name);
+        void syncProfileName(updated.profileId, data.name);
       }
+      void supabase.auth.updateUser({
+        data: {
+          full_name: updated.name,
+          nik: updated.nik,
+          phone: updated.phone,
+          birth_date: updated.birthDate,
+          occupation: updated.occupation,
+          address: updated.address,
+        },
+      });
     },
-    [account, setAccountRaw]
+    [account]
+  );
+
+  const updatePassword = useCallback(
+    async (newPassword: string): Promise<{ ok: boolean; error?: string }> => {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    },
+    []
   );
 
   const addTransaction = useCallback(
@@ -410,15 +593,10 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
 
       let profileId = account?.profileId ?? null;
 
-      if (account && !profileId) {
-        const profile = await ensureCustomerProfile({
-          fullName: account.name,
-          accountNumber: account.number,
-          balance: account.balance,
-        });
-        if (profile) {
-          profileId = profile.id;
-          setAccountRaw((prev) => (prev ? { ...prev, profileId: profile.id } : prev));
+      if (!profileId) {
+        const { data: userData } = await supabase.auth.getUser();
+        if (userData.user) {
+          profileId = userData.user.id;
         }
       }
 
@@ -777,13 +955,15 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <BankContext.Provider
+      <BankContext.Provider
       value={{
         account,
-        setAccount,
+        authLoading,
         updateAccount,
+        updatePassword,
+        signInWithEmail,
+        signUpWithEmail,
         adminUser,
-        loginAdmin,
         logoutAdmin,
         balanceVisible,
         setBalanceVisible,
@@ -810,7 +990,7 @@ export function BankProvider({ children }: { children: React.ReactNode }) {
         showToast,
         formattedBalance: account ? formatRupiah(account.balance) : 'Rp 0',
         sessionEnded,
-        logout: () => setSessionEnded(true),
+        logout,
         resumeSession: () => setSessionEnded(false),
         resetForNewAccount: () => {
           setAccountRaw(null);

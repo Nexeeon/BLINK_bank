@@ -4,6 +4,7 @@ import LoginModal from '@/components/LoginModal';
 import LogoutModal from '@/components/LogoutModal';
 import SessionEndedScreen from '@/components/SessionEndedScreen';
 import { BankProvider, useBank } from '@/context/BankContext';
+import { isAdminRole } from '@/lib/supabase';
 import HomePage from '@/pages/HomePage';
 import AboutPage from '@/pages/AboutPage';
 import SavingsPage from '@/pages/SavingsPage';
@@ -16,12 +17,12 @@ function Shell() {
   const [page, setPage] = useState<PageKey>('beranda');
   const [loginOpen, setLoginOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
-  const { account, adminUser, sessionEnded, resumeSession, resetForNewAccount, logout } = useBank();
+  const { account, sessionEnded, resumeSession, resetForNewAccount, logout } = useBank();
 
   const navigate = (p: PageKey) => setPage(p);
 
-  // Exclusive isolated Admin workspace when logged in as analis1 / analis2
-  if (adminUser && adminUser.role === 'admin') {
+  // Exclusive isolated Admin workspace when logged in as admin / analis1 / analis2
+  if (account && isAdminRole(account.role)) {
     return <AdminPage />;
   }
 
@@ -76,7 +77,7 @@ function Shell() {
           onClose={() => setLogoutOpen(false)}
           onConfirm={() => {
             setLogoutOpen(false);
-            logout();
+            void logout();
             setPage('beranda');
             window.scrollTo({ top: 0 });
           }}

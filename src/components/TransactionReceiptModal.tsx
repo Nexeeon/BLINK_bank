@@ -9,6 +9,8 @@ export interface ReceiptData {
   serviceLabel: string;
   destination: string;
   amount: number;
+  adminFee?: number;
+  totalDebit?: number;
   timestamp: number;
   sourceName: string;
   sourceNumber: string;
@@ -33,6 +35,8 @@ export default function TransactionReceiptModal({
 
   const isTransfer = receipt.serviceLabel.toLowerCase().includes('transfer');
   const modalTitle = isTransfer ? 'Transfer Berhasil!' : 'Pembayaran Berhasil!';
+  const adminFee = receipt.adminFee ?? 0;
+  const totalDebit = receipt.totalDebit ?? receipt.amount + adminFee;
 
   const formattedDate = new Date(receipt.timestamp).toLocaleString('id-ID', {
     day: 'numeric',
@@ -51,10 +55,11 @@ Judul: ${modalTitle}
 No. Referensi: ${receipt.id}
 Waktu: ${formattedDate}
 Nominal: ${formatRupiah(receipt.amount)}
+Biaya Admin: ${adminFee > 0 ? formatRupiah(adminFee) : 'Rp 0 (Gratis)'}
+Total Debit: ${formatRupiah(totalDebit)}
 Layanan: ${receipt.serviceLabel}
 Tujuan: ${receipt.destination}
 Sumber: Tabungan BLINK (${receipt.sourceName} • ${receipt.sourceNumber})
-Biaya Admin: Rp 0 (Gratis)
 Status: BERHASIL (LUNAS)
 ==================================`;
 
@@ -108,7 +113,7 @@ Status: BERHASIL (LUNAS)
             </div>
             <h3 className="text-lg font-extrabold text-ink tracking-tight">{modalTitle}</h3>
             <p className="text-3xl sm:text-4xl font-extrabold text-primary-700 tabular-nums mt-1.5">
-              {formatRupiah(receipt.amount)}
+              {formatRupiah(totalDebit)}
             </p>
             <p className="text-[11px] text-inkSoft mt-1">Saldo rekening telah dipotong secara real-time</p>
           </div>
@@ -160,8 +165,22 @@ Status: BERHASIL (LUNAS)
             </div>
 
             <div className="flex justify-between items-center pt-1 border-t border-primary-100/60">
+              <span className="text-inkSoft font-medium">Nominal Transaksi</span>
+              <span className="font-bold text-ink tabular-nums">{formatRupiah(receipt.amount)}</span>
+            </div>
+
+            <div className="flex justify-between items-center">
               <span className="text-inkSoft font-medium">Biaya Admin</span>
-              <span className="font-extrabold text-emerald-600">Rp 0 (Gratis)</span>
+              {adminFee > 0 ? (
+                <span className="font-extrabold text-primary-700 tabular-nums">{formatRupiah(adminFee)}</span>
+              ) : (
+                <span className="font-extrabold text-emerald-600">Rp 0 (Gratis)</span>
+              )}
+            </div>
+
+            <div className="flex justify-between items-center pt-1 border-t border-primary-100/60">
+              <span className="text-inkSoft font-bold">Total Debit</span>
+              <span className="font-extrabold text-primary-700 tabular-nums">{formatRupiah(totalDebit)}</span>
             </div>
           </div>
 

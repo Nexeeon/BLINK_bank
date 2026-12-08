@@ -15,6 +15,7 @@ import {
   LogOut,
   ShieldCheck,
   CreditCard,
+  AlertCircle,
 } from 'lucide-react';
 import type { PageKey } from '@/components/Navbar';
 import { useBank } from '@/context/BankContext';
@@ -78,9 +79,18 @@ const products: {
 ];
 
 function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFormProps) {
-  const { setAccount, showToast } = useBank();
+  const { signUpWithEmail, showToast } = useBank();
   const [selectedProduct, setSelectedProduct] = useState<'savers' | 'puresave'>(defaultProduct);
-  const [form, setForm] = useState({ name: '', nik: '', phone: '', email: '', deposit: '50000' });
+  const [form, setForm] = useState({
+    name: '',
+    nik: '',
+    phone: '',
+    email: '',
+    password: '',
+    deposit: '1000000',
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
   // keep in sync when defaultProduct changes
@@ -88,34 +98,51 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
   if (open && !lastOpen) {
     setLastOpen(true);
     setSelectedProduct(defaultProduct);
+    setError(null);
   } else if (!open && lastOpen) {
     setLastOpen(false);
   }
 
   const depositValue = parseRupiah(form.deposit);
+  const normalizedEmail = form.email.trim().toLowerCase();
+  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
   const valid =
     form.name.trim().length >= 3 &&
     /^\d{16}$/.test(form.nik) &&
     /^\d{9,13}$/.test(form.phone.replace(/\D/g, '')) &&
+    validEmail &&
+    form.password.length >= 6 &&
     depositValue >= 50000;
 
-  const submit = () => {
-    if (!valid) return;
+  const submit = async () => {
+    if (!valid || submitting) return;
+    setError(null);
+    setSubmitting(true);
     const isPure = selectedProduct === 'puresave';
-    setAccount({
-      name: form.name.trim(),
+    const res = await signUpWithEmail({
+      email: normalizedEmail,
+      password: form.password,
+      fullName: form.name.trim(),
       nik: form.nik,
       phone: form.phone,
-      email: form.email,
-      number: generateAccountNumber(),
       balance: depositValue,
       productType: selectedProduct,
       productName: isPure ? 'BLINK PureSave' : 'BLINK Savers',
-      pin: '123456',
-      birthDate: '2001-08-17',
-      occupation: 'Wirausaha / Pelaku UMKM',
-      address: 'Jl. Melati Pastel No. 28, Menteng, Jakarta Pusat',
+      accountNumber: generateAccountNumber(),
     });
+    setSubmitting(false);
+
+    if (!res.ok) {
+      setError(res.error || 'Gagal mendaftarkan akun. Periksa kembali data Anda.');
+      return;
+    }
+
+    if (res.needsEmailConfirm) {
+      showToast('Akun dibuat! Cek email untuk konfirmasi sebelum masuk.');
+      onClose();
+      return;
+    }
+
     showToast(
       `Selamat datang, ${form.name.split(' ')[0]}! Rekening ${
         isPure ? 'BLINK PureSave (Bebas Bunga)' : 'BLINK Savers'
@@ -237,15 +264,35 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
               />
             </div>
           </div>
-          <div>
-            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Email (opsional)</label>
-            <input
-              className="input-field mt-1.5"
-              placeholder="cth. budi@email.com"
-              type="email"
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-            />
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Email (Login Akun)</label>
+              <input
+                className="input-field mt-1.5"
+                placeholder="cth. budi@email.com"
+                type="email"
+                value={form.email}
+                onChange={(e) => {
+                  setForm({ ...form, email: e.target.value });
+                  setError(null);
+                }}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
+                Kata Sandi <span className="text-primary-600 normal-case">(min. 6 karakter)</span>
+              </label>
+              <input
+                className="input-field mt-1.5"
+                placeholder="Buat kata sandi login"
+                type="password"
+                value={form.password}
+                onChange={(e) => {
+                  setForm({ ...form, password: e.target.value });
+                  setError(null);
+                }}
+              />
+            </div>
           </div>
           <div>
             <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
@@ -274,12 +321,22 @@ function OpenSavingsModal({ open, onClose, defaultProduct = 'savers' }: SavingFo
               )}
             </div>
           </div>
+          {error && (
+            <div className="rounded-xl bg-pinky-50 border border-pinky-200 p-2.5 text-xs text-pinky-700 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-pinky-600" />
+              <span>{error}</span>
+            </div>
+          )}
           <button
             onClick={submit}
-            disabled={!valid}
-            className={`btn-primary w-full ${!valid ? 'opacity-40 cursor-not-allowed hover:scale-100' : ''}`}
+            disabled={!valid || submitting}
+            className={`btn-primary w-full ${!valid || submitting ? 'opacity-40 cursor-not-allowed hover:scale-100' : ''}`}
           >
-            {isPure ? 'Buat Rekening BLINK PureSave' : 'Buat Rekening BLINK Savers'}
+            {submitting
+              ? 'Mendaftarkan Rekening...'
+              : isPure
+              ? 'Buat Rekening BLINK PureSave'
+              : 'Buat Rekening BLINK Savers'}
           </button>
         </div>
       )}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, ShieldCheck, Vault, TrendingUp } from 'lucide-react';
 import Binky from '@/components/Binky';
-import { formatRupiah } from '@/lib/format';
+import { formatNumberId, formatRupiah } from '@/lib/format';
 import Modal from '@/components/Modal';
 
 const tenors = [
@@ -13,10 +13,37 @@ const tenors = [
 
 export default function DepositoSection() {
   const [nominal, setNominal] = useState(10000000);
+  const [nominalText, setNominalText] = useState(() => formatNumberId(10000000));
   const [tenorIdx, setTenorIdx] = useState(3);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [refCode, setRefCode] = useState('');
+
+  const MIN_NOMINAL = 1000000;
+  const MAX_NOMINAL = 500000000;
+
+  const handleNominalChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '');
+    if (!digits) {
+      setNominalText('');
+      setNominal(0);
+      return;
+    }
+    const parsed = parseInt(digits, 10);
+    setNominal(parsed);
+    setNominalText(formatNumberId(parsed));
+  };
+
+  const handleNominalBlur = () => {
+    const clamped = Math.min(MAX_NOMINAL, Math.max(MIN_NOMINAL, nominal || MIN_NOMINAL));
+    setNominal(clamped);
+    setNominalText(formatNumberId(clamped));
+  };
+
+  const handleSliderChange = (val: number) => {
+    setNominal(val);
+    setNominalText(formatNumberId(val));
+  };
 
   const tenor = tenors[tenorIdx];
   const interest = Math.round((nominal * tenor.rate * tenor.months) / (12 * 100));
@@ -93,17 +120,34 @@ export default function DepositoSection() {
         <h3 className="text-lg font-extrabold mt-1">Geser, Lihat, & Kira-kira Sendiri</h3>
 
         <div className="mt-5">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">Nominal Penempatan</label>
-            <span className="text-sm font-extrabold text-primary-700 tabular-nums">{formatRupiah(nominal)}</span>
+          <div className="flex items-center justify-between gap-3">
+            <label
+              htmlFor="deposito-nominal-input"
+              className="text-xs font-bold text-inkSoft uppercase tracking-wide"
+            >
+              Nominal Penempatan
+            </label>
+            <div className="inline-flex items-center gap-1 text-sm font-extrabold text-primary-700 tabular-nums border-b border-primary-200/70 focus-within:border-primary-500 transition-colors">
+              <span>Rp</span>
+              <input
+                id="deposito-nominal-input"
+                type="text"
+                inputMode="numeric"
+                aria-label="Nominal Penempatan"
+                value={nominalText}
+                onChange={(e) => handleNominalChange(e.target.value)}
+                onBlur={handleNominalBlur}
+                className="w-28 bg-transparent text-right font-extrabold text-primary-700 tabular-nums outline-none"
+              />
+            </div>
           </div>
           <input
             type="range"
-            min={1000000}
-            max={500000000}
+            min={MIN_NOMINAL}
+            max={MAX_NOMINAL}
             step={500000}
-            value={nominal}
-            onChange={(e) => setNominal(parseInt(e.target.value, 10))}
+            value={Math.min(MAX_NOMINAL, Math.max(MIN_NOMINAL, nominal || MIN_NOMINAL))}
+            onChange={(e) => handleSliderChange(parseInt(e.target.value, 10))}
             className="w-full mt-3 accent-primary-600 cursor-pointer"
           />
           <div className="flex justify-between text-[11px] text-inkSoft mt-1">
@@ -157,7 +201,7 @@ export default function DepositoSection() {
             <div className="flex h-3 rounded-full overflow-hidden mt-1.5">
               <div
                 className="bg-gradient-to-r from-emerald-400 to-emerald-500 transition-all duration-500"
-                style={{ width: `${Math.max(2, Math.min(100, (interest / total) * 100))}%` }}
+                style={{ width: `${Math.max(2, Math.min(100, total > 0 ? (interest / total) * 100 : 0))}%` }}
               />
             </div>
             <div className="flex justify-between text-[10px] text-inkSoft mt-1">

@@ -40,7 +40,7 @@ const occupationOptions = [
 ];
 
 export default function ProfilePage({ onNavigate }: ProfilePageProps) {
-  const { account, updateAccount, showToast } = useBank();
+  const { account, updateAccount, updatePassword, showToast } = useBank();
   const [activeTab, setActiveTab] = useState<'info' | 'security'>('info');
 
   // Form states for personal info
@@ -54,13 +54,12 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
   const [infoSaved, setInfoSaved] = useState(false);
   const [copiedNumber, setCopiedNumber] = useState(false);
 
-  // Form states for security / PIN
-  const [oldPin, setOldPin] = useState('');
+  // Form states for security / password
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
-  const [showOldPin, setShowOldPin] = useState(false);
   const [showNewPin, setShowNewPin] = useState(false);
   const [showConfirmPin, setShowConfirmPin] = useState(false);
+  const [updatingPassword, setUpdatingPassword] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState(false);
 
@@ -135,36 +134,35 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
     setTimeout(() => setInfoSaved(false), 3000);
   };
 
-  // Handle update PIN / Password
-  const handleUpdatePin = (e: React.FormEvent) => {
+  // Handle update Password via Supabase Auth
+  const handleUpdatePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
     setPinSuccess(false);
 
-    const currentPin = account.pin || '123456';
-
-    if (oldPin !== currentPin) {
-      setPinError('Sandi / PIN lama tidak sesuai. Silakan periksa kembali!');
-      return;
-    }
-
     if (newPin.length < 6) {
-      setPinError('Sandi / PIN baru minimal harus 6 karakter atau digit.');
+      setPinError('Kata sandi baru minimal harus 6 karakter.');
       return;
     }
 
     if (newPin !== confirmPin) {
-      setPinError('Konfirmasi sandi / PIN baru tidak cocok!');
+      setPinError('Konfirmasi kata sandi baru tidak cocok!');
       return;
     }
 
-    // Save updated PIN
-    updateAccount({ pin: newPin });
+    setUpdatingPassword(true);
+    const res = await updatePassword(newPin);
+    setUpdatingPassword(false);
+
+    if (!res.ok) {
+      setPinError(res.error || 'Gagal memperbarui kata sandi. Silakan coba lagi.');
+      return;
+    }
+
     setPinSuccess(true);
-    setOldPin('');
     setNewPin('');
     setConfirmPin('');
-    showToast('Sandi / PIN keamanan berhasil diperbarui! Gunakan sandi baru ini saat masuk kembali.');
+    showToast('Kata sandi berhasil diperbarui di Supabase! Gunakan sandi baru ini saat masuk kembali.');
     setTimeout(() => setPinSuccess(false), 4000);
   };
 
@@ -435,22 +433,22 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
           </div>
         )}
 
-        {/* ================= 3. UBAH KATA SANDI / PIN KEAMANAN ================= */}
+        {/* ================= 3. UBAH KATA SANDI KEAMANAN ================= */}
         {activeTab === 'security' && (
           <div className="card-bento p-6 sm:p-8 animate-pop-in space-y-6">
             <div className="flex items-center justify-between pb-3 border-b border-primary-100">
               <div>
                 <h3 className="text-xl font-extrabold text-ink flex items-center gap-2">
                   <Lock className="w-5 h-5 text-primary-600" />
-                  Keamanan & Ubah Sandi / PIN
+                  Keamanan & Ubah Kata Sandi
                 </h3>
                 <p className="text-xs text-inkSoft mt-0.5">
-                  Perbarui sandi atau PIN keamanan akunmu untuk otentikasi login kembali setelah logout.
+                  Perbarui kata sandi akunmu untuk login lintas perangkat secara aman melalui Supabase Auth.
                 </p>
               </div>
               <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-pinky-50 border border-pinky-200 px-3 py-1 text-xs font-bold text-pinky-700">
                 <KeyRound className="w-3.5 h-3.5" />
-                PIN Default: 123456
+                Supabase Auth
               </span>
             </div>
 
@@ -458,7 +456,7 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
               <div className="rounded-2xl bg-pinky-50 border border-pinky-200 p-4 flex items-center gap-3 animate-pop-in text-pinky-800 text-xs">
                 <ShieldAlert className="w-5 h-5 text-pinky-600 shrink-0" />
                 <div>
-                  <p className="font-extrabold">Gagal Memperbarui Sandi</p>
+                  <p className="font-extrabold">Gagal Memperbarui Kata Sandi</p>
                   <p className="text-pinky-700 mt-0.5">{pinError}</p>
                 </div>
               </div>
@@ -468,57 +466,28 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
               <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-center gap-3 animate-pop-in text-emerald-800 text-xs">
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                 <div>
-                  <p className="font-extrabold">Sandi / PIN Berhasil Diperbarui!</p>
+                  <p className="font-extrabold">Kata Sandi Berhasil Diperbarui!</p>
                   <p className="text-emerald-700 mt-0.5">
-                    Sandi baru telah tersimpan di akunmu. Saat kamu Logout dan masuk kembali, kamu harus menggunakan sandi baru ini.
+                    Kata sandi baru aktif di seluruh perangkat. Gunakan sandi baru ini saat masuk kembali.
                   </p>
                 </div>
               </div>
             )}
 
             <form onSubmit={handleUpdatePin} className="space-y-4">
-              {/* Sandi Lama */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
-                    Sandi / PIN Lama
-                  </label>
-                  <span className="text-[11px] text-primary-600 font-semibold">
-                    (PIN bawaan awal akun: <strong>123456</strong>)
-                  </span>
-                </div>
-                <div className="relative mt-1.5">
-                  <input
-                    type={showOldPin ? 'text' : 'password'}
-                    required
-                    className="input-field !pr-11 font-mono tracking-wider font-bold"
-                    placeholder="Masukkan sandi/PIN saat ini"
-                    value={oldPin}
-                    onChange={(e) => setOldPin(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowOldPin(!showOldPin)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-inkSoft hover:text-primary-600 transition-colors p-1"
-                    aria-label={showOldPin ? 'Sembunyikan' : 'Tampilkan'}
-                  >
-                    {showOldPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
               {/* Sandi Baru */}
               <div>
                 <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
-                  Sandi / PIN Baru
+                  Kata Sandi Baru
                 </label>
                 <div className="relative mt-1.5">
                   <input
                     type={showNewPin ? 'text' : 'password'}
                     required
                     className="input-field !pr-11 font-mono tracking-wider font-bold"
-                    placeholder="Masukkan sandi/PIN baru (min. 6 karakter)"
+                    placeholder="Masukkan kata sandi baru (min. 6 karakter)"
                     value={newPin}
+                    disabled={updatingPassword}
                     onChange={(e) => setNewPin(e.target.value)}
                   />
                   <button
@@ -536,15 +505,16 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
               {/* Konfirmasi Sandi Baru */}
               <div>
                 <label className="text-xs font-bold text-inkSoft uppercase tracking-wide">
-                  Konfirmasi Sandi / PIN Baru
+                  Konfirmasi Kata Sandi Baru
                 </label>
                 <div className="relative mt-1.5">
                   <input
                     type={showConfirmPin ? 'text' : 'password'}
                     required
                     className="input-field !pr-11 font-mono tracking-wider font-bold"
-                    placeholder="Ulangi sandi/PIN baru"
+                    placeholder="Ulangi kata sandi baru"
                     value={confirmPin}
+                    disabled={updatingPassword}
                     onChange={(e) => setConfirmPin(e.target.value)}
                   />
                   <button
@@ -561,14 +531,14 @@ export default function ProfilePage({ onNavigate }: ProfilePageProps) {
               <div className="rounded-2xl bg-primary-50/60 border border-primary-100 p-3.5 text-xs text-inkSoft flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-primary-600 shrink-0 mt-0.5" />
                 <p>
-                  Perubahan sandi/PIN langsung disimpan ke akunmu di <code>localStorage</code>. Pastikan kamu mengingat sandi baru untuk login kembali.
+                  Perubahan kata sandi diproses langsung melalui Supabase Auth tanpa menyimpan sandi plaintext di browser.
                 </p>
               </div>
 
               <div className="pt-2">
-                <button type="submit" className="btn-primary w-full sm:w-auto !px-8">
+                <button type="submit" disabled={updatingPassword} className="btn-primary w-full sm:w-auto !px-8 disabled:opacity-50">
                   <KeyRound className="w-4 h-4" />
-                  Perbarui Sandi
+                  {updatingPassword ? 'Memperbarui...' : 'Perbarui Kata Sandi'}
                 </button>
               </div>
             </form>

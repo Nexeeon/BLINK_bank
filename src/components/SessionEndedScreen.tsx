@@ -20,55 +20,33 @@ interface SessionEndedScreenProps {
 }
 
 export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEndedScreenProps) {
-  const { account, loginAdmin, showToast } = useBank();
-  const [usernameInput, setUsernameInput] = useState('');
-  const [pinInput, setPinInput] = useState('');
-  const [showPin, setShowPin] = useState(false);
+  const { signInWithEmail, showToast } = useBank();
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    if (!pinInput) {
-      setError('Masukkan sandi / PIN terlebih dahulu.');
+    const normalizedEmail = emailInput.trim().toLowerCase();
+    if (!normalizedEmail || !passwordInput) {
+      setError('Masukkan email dan kata sandi terlebih dahulu.');
       return;
     }
 
-    // Check Admin login first if username is provided
-    if (usernameInput.trim()) {
-      const admin = loginAdmin(usernameInput, pinInput);
-      if (admin) {
-        showToast(`Login berhasil! Selamat datang, ${admin.displayName}.`);
-        return;
-      }
-      // If username didn't match admin and doesn't match existing customer
-      if (account) {
-        const u = usernameInput.trim().toLowerCase();
-        const matchesCustomer =
-          u === account.name.trim().toLowerCase() || u === account.number;
-        if (!matchesCustomer) {
-          setError('Username / ID atau sandi tidak sesuai.');
-          return;
-        }
-      } else {
-        setError('Username / ID atau sandi tidak sesuai.');
-        return;
-      }
-    }
+    setLoading(true);
+    const res = await signInWithEmail(normalizedEmail, passwordInput);
+    setLoading(false);
 
-    if (!account) {
-      setError('Masukkan Username / ID yang valid untuk masuk.');
+    if (!res.ok) {
+      setError(res.error || 'Email atau kata sandi tidak sesuai.');
       return;
     }
 
-    const validPin = account.pin || '123456';
-    if (pinInput !== validPin) {
-      setError('Sandi / PIN salah. Masukkan sandi/PIN yang sesuai dengan akunmu!');
-      return;
-    }
-
-    showToast(`Selamat datang kembali, ${account.name.split(' ')[0]}!`);
+    showToast('Selamat datang kembali di BLINK!');
     onResume();
   };
 
@@ -93,9 +71,7 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
 
           <h1 className="text-2xl font-extrabold tracking-tight">Sesi Berakhir</h1>
           <p className="mt-2 text-sm text-inkSoft leading-relaxed">
-            {account
-              ? `Hai ${account.name.split(' ')[0]}, akun rekenemu tetap aman terkunci rapi dijagain Binky.`
-              : 'Kamu sudah keluar dari simulasi BLINK. Duit & data rekenemu tetap aman terkunci rapi.'}
+            Kamu sudah keluar dari sesi BLINK. Data rekening dan saldomu tetap aman tersinkronisasi di akunmu.
           </p>
 
           <div className="mt-4 flex items-center justify-center gap-2 text-xs text-inkSoft">
@@ -105,7 +81,7 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 border border-white px-3 py-1 font-bold">
               <CheckCircle2 className="w-3.5 h-3.5 text-pinky-500" />
-              Simulasi 100% lokal
+              Sinkron Lintas Perangkat
             </span>
           </div>
 
@@ -114,15 +90,17 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
             <div>
               <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
                 <User className="w-3.5 h-3.5 text-primary-600" />
-                Username / ID {account ? '(Opsional untuk Nasabah)' : ''}
+                Email Terdaftar
               </label>
               <input
-                type="text"
+                type="email"
+                required
                 className="input-field mt-1.5"
-                placeholder={account ? account.name : 'Masukkan Username / ID'}
-                value={usernameInput}
+                placeholder="cth. budi@email.com"
+                value={emailInput}
+                disabled={loading}
                 onChange={(e) => {
-                  setUsernameInput(e.target.value);
+                  setEmailInput(e.target.value);
                   setError(null);
                 }}
               />
@@ -131,34 +109,30 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
             <div>
               <label className="text-xs font-bold text-inkSoft uppercase tracking-wide flex items-center gap-1">
                 <Lock className="w-3.5 h-3.5 text-primary-600" />
-                Masukkan Sandi / PIN Keamanan
+                Kata Sandi
               </label>
               <div className="relative mt-1.5">
                 <input
-                  type={showPin ? 'text' : 'password'}
+                  type={showPassword ? 'text' : 'password'}
                   required
-                  className="input-field !pr-11 font-mono tracking-wider font-bold text-center"
-                  placeholder="Sandi / PIN Akun"
-                  value={pinInput}
+                  className="input-field !pr-11"
+                  placeholder="Masukkan kata sandi"
+                  value={passwordInput}
+                  disabled={loading}
                   onChange={(e) => {
-                    setPinInput(e.target.value);
+                    setPasswordInput(e.target.value);
                     setError(null);
                   }}
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPin(!showPin)}
+                  onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-inkSoft hover:text-primary-600 transition-colors p-1"
-                  aria-label={showPin ? 'Sembunyikan' : 'Tampilkan'}
+                  aria-label={showPassword ? 'Sembunyikan' : 'Tampilkan'}
                 >
-                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              {account && (
-                <p className="text-[10px] text-inkSoft/80 mt-1 text-center">
-                  PIN awal: <strong>123456</strong> (atau PIN baru yang kamu ubah di Profil Saya)
-                </p>
-              )}
             </div>
 
             {error && (
@@ -168,9 +142,9 @@ export default function SessionEndedScreen({ onResume, onNewAccount }: SessionEn
               </div>
             )}
 
-            <button type="submit" className="btn-primary w-full !py-3">
+            <button type="submit" disabled={loading} className="btn-primary w-full !py-3 disabled:opacity-50">
               <LogIn className="w-4 h-4" />
-              Masuk Kembali
+              {loading ? 'Memproses...' : 'Masuk Kembali'}
             </button>
           </form>
 
